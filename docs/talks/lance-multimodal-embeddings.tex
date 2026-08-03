@@ -1,981 +1,601 @@
-% Hundreds of Millions of Multimodal Embeddings
-% Justin Miller - Senior Software Engineer, LanceDB
+% Hundreds of Millions of Multimodal Embeddings - slide text
+% Justin Miller, Senior Software Engineer, LanceDB
 %
-% Build:            pdflatex deck.tex
-% With notes:       pdflatex "\def\WITHNOTES{}\input{deck.tex}"
-\PassOptionsToPackage{table}{xcolor}
-\documentclass[aspectratio=169,11pt,t]{beamer}
+% Build: pdflatex lance-multimodal-embeddings.tex
+\documentclass[11pt]{article}
 
 \usepackage[T1]{fontenc}
+\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}
 \usepackage[utf8]{inputenc}
-\usepackage{helvet}
-\usepackage{tcolorbox}
-\usepackage{pgfplots}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{enumitem}
+\usepackage{titlesec}
 \usepackage{booktabs}
 \usepackage{array}
-\usepackage{etoolbox}
-\pgfplotsset{compat=1.18}
-\tcbuselibrary{skins,raster}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
 
-\ifdefined\WITHNOTES\setbeameroption{show notes}\fi
-
-% ------------------------------------------------------------------ palette
 \definecolor{ink}{HTML}{0D1B1F}
 \definecolor{deep}{HTML}{0E4C54}
-\definecolor{mint}{HTML}{00A896}
-\definecolor{amber}{HTML}{F2B441}
-\definecolor{tint}{HTML}{EFF5F4}
-\definecolor{tintdark}{HTML}{16323A}
 \definecolor{muted}{HTML}{5C6B6C}
-\definecolor{ice}{HTML}{BFD8D6}
-\definecolor{rust}{HTML}{8A5A2B}
-\definecolor{grid}{HTML}{E2EAE9}
 
-% ------------------------------------------------------------------- beamer
-\usetheme{default}
-\usefonttheme{professionalfonts}
-\renewcommand{\familydefault}{\sfdefault}
-\setbeamertemplate{navigation symbols}{}
-\setbeamertemplate{itemize items}[circle]
-\setbeamercolor{itemize item}{fg=mint}
-\setbeamercolor{itemize subitem}{fg=mint}
-\setbeamercolor{normal text}{fg=muted}
-\setbeamersize{text margin left=0.72cm, text margin right=0.72cm}
-\setlength{\parskip}{0pt}
-\AtBeginEnvironment{frame}{\raggedright}
+\setlist[itemize]{leftmargin=1.3em, itemsep=2pt, topsep=3pt, parsep=0pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
 
-% tighter, quieter lists
-\setlength{\leftmargini}{1.1em}
-\newenvironment{tight}
-  {\begin{itemize}\setlength{\itemsep}{3pt}\setlength{\parskip}{0pt}}
-  {\end{itemize}}
+% Slide N — kicker / title
+\newcommand{\slide}[3]{%
+  \bigskip
+  {\color{muted}\footnotesize\bfseries SLIDE #1 \quad\textbar\quad \MakeUppercase{#2}}\par
+  \vspace{2pt}
+  {\color{ink}\large\bfseries #3}\par
+  \vspace{4pt}}
 
-% -------------------------------------------------------------------- boxes
-\tcbset{
-  card/.style={
-    enhanced, sharp corners=all, arc=1.2pt, boxrule=0pt, colback=tint,
-    colframe=tint, left=6pt, right=6pt, top=4.5pt, bottom=4.5pt, halign=flush left, before skip=2pt, after skip=3.5pt,
-    drop fuzzy shadow={black!12}
-  },
-  darkcard/.style={
-    enhanced, sharp corners=all, arc=1.2pt, boxrule=0pt, colback=ink,
-    colframe=ink, left=6pt, right=6pt, top=4.5pt, bottom=4.5pt, halign=flush left, before skip=2pt, after skip=3.5pt,
-    coltext=ice, drop fuzzy shadow={black!12}
-  },
-  flatdark/.style={
-    enhanced, sharp corners=all, arc=1.2pt, boxrule=0pt, colback=tintdark,
-    colframe=tintdark, left=6pt, right=6pt, top=4.5pt, bottom=4.5pt, halign=flush left, before skip=2pt, after skip=3.5pt, coltext=ice
-  },
-}
+% a labelled block of slide text
+\newcommand{\blk}[2]{{\color{deep}\bfseries #1} \quad #2\par}
+\newcommand{\note}[1]{{\color{muted}\small\textit{Speaker note: #1}}\par}
 
-% ----------------------------------------------------------------- fragments
-\newcommand{\kicker}[1]{{\color{mint}\tiny\bfseries\MakeUppercase{#1}}}
-\newcommand{\slidetitle}[1]{{\color{ink}\Large\bfseries #1}}
-\newcommand{\head}[2]{\kicker{#1}\\[1.5pt]\slidetitle{#2}\\[6pt]}
-\newcommand{\cardhead}[1]{{\color{deep}\small\bfseries #1}}
-\newcommand{\cardheadc}[2]{{\color{#2}\small\bfseries #1}}
-\newcommand{\body}[1]{{\scriptsize #1}}
-\newcommand{\code}[1]{{\ttfamily\scriptsize #1}}
-\newcommand{\lede}[1]{{\color{muted}\footnotesize #1}}
-\newcommand{\foot}[1]{\vfill{\color{muted!80}\tiny\itshape #1}}
-
-% numbered chip
-\newcommand{\chip}[2]{%
-  \tikz[baseline=-0.55ex]\node[circle, fill=#2, text=white, inner sep=1.9pt,
-    minimum size=13pt, font=\bfseries\tiny]{#1};}
-\newcommand{\chipd}[3]{%
-  \tikz[baseline=-0.55ex]\node[circle, fill=#2, text=#3, inner sep=1.9pt,
-    minimum size=13pt, font=\bfseries\tiny]{#1};}
-
-% the columnar-grid motif used on dark slides
-\newcommand{\motif}[1][1]{%
-  \begin{tikzpicture}[scale=#1]
-    \foreach \c in {0,...,4}{
-      \foreach \r in {0,...,5}{
-        \pgfmathsetmacro{\hot}{mod(\c*7+\r*5,4)==0 ? 1 : 0}
-        \pgfmathsetmacro{\acc}{(\c==1 || \c==3) && mod(\r,3)!=2 ? 1 : 0}
-        \ifnum\acc=1
-          \fill[amber] (\c*0.38,-\r*0.38) rectangle ++(0.26,0.26);
-        \else
-          \ifnum\hot=1
-            \fill[mint] (\c*0.38,-\r*0.38) rectangle ++(0.26,0.26);
-          \else
-            \fill[tintdark] (\c*0.38,-\r*0.38) rectangle ++(0.26,0.26);
-          \fi
-        \fi
-      }}
-  \end{tikzpicture}}
-
-% a dark frame
-\newenvironment{darkframe}
-  {\begingroup\setbeamercolor{background canvas}{bg=ink}}
-  {\endgroup}
-
-% one pipeline stage in the eight-across strip
-\newcommand{\stage}[4]{\chip{#1}{#2}\\[4pt]{\color{deep}\tiny\bfseries #3}\\[2pt]{\tiny #4}}
-
-% a full-width row: chip + heading on the left, description on the right
-\newcommand{\rowcard}[4]{%
-  \begin{tcolorbox}[card, height from=#4 to 3cm]
-    \begin{minipage}[t]{0.37\textwidth}\raggedright\strut #1\end{minipage}%
-    \hfill
-    \begin{minipage}[t]{0.59\textwidth}\raggedright\strut #2\end{minipage}%
-    #3
-  \end{tcolorbox}}
-% dark variant of \rowcard
-\newcommand{\rowcardd}[4]{%
-  \begin{tcolorbox}[darkcard, height from=#4 to 3cm]
-    \begin{minipage}[t]{0.37\textwidth}\raggedright\strut #1\end{minipage}%
-    \hfill
-    \begin{minipage}[t]{0.59\textwidth}\raggedright\strut #2\end{minipage}%
-    #3
-  \end{tcolorbox}}
-
-\title{Hundreds of Millions of Multimodal Embeddings}
-\author{Justin Miller}
+\title{\vspace{-1.4cm}\bfseries Hundreds of Millions of Multimodal Embeddings}
+\author{Justin Miller \\ \normalsize Senior Software Engineer, LanceDB}
+\date{Slide text, 29 slides}
 
 \begin{document}
+\maketitle
+\thispagestyle{empty}
 
-% ============================================================== 1 - title
-\begin{darkframe}
-\begin{frame}[plain]
-  \vspace{1.15cm}
-  \begin{columns}[T]
-    \begin{column}{0.66\textwidth}
-      {\color{mint}\tiny\bfseries MULTIMODAL RETRIEVAL AT SCALE}\\[10pt]
-      {\color{white}\fontsize{21}{25}\selectfont\bfseries Hundreds of Millions of\\ Multimodal Embeddings}\\[12pt]
-      {\color{ice}\footnotesize Where traditional vector stores run out of road --- and how\\
-       the columnar Lance format handles storage, indexing, and\\
-       filtered search at that size.}\\[16pt]
-      {\color{amber}\rule{14pt}{2pt}}\\[7pt]
-      {\color{white}\small\bfseries Justin Miller}\\[2pt]
-      {\color{ice}\scriptsize Senior Software Engineer, LanceDB}
-    \end{column}
-    \begin{column}{0.30\textwidth}
-      \vspace{0.9cm}\hfill\motif[0.92]
-    \end{column}
-  \end{columns}
-  \note{Framing: this is a systems talk, not a model talk. Everything here is about
-  what happens after the embeddings exist. Two threads run through it: the Lance
-  format itself, and a real open-source video search pipeline (video-lance) that
-  exercises every part of it.}
-\end{frame}
-\end{darkframe}
+{\color{muted}Where traditional vector stores run out of road --- and how the columnar
+Lance format handles storage, indexing, and filtered search at that size. This document
+is the text of each slide, in deck order, with the speaker notes.}
 
-% ============================================================== 2 - roadmap
-\begin{frame}[plain]
-  \head{Roadmap}{Five questions, in order}
-  \rowcard{\chip{01}{deep}~~\cardhead{What actually breaks}}
-          {\body{Where the vector-DB-plus-blob-store-plus-metadata-DB stack stops scaling.}}{}{0.95cm}
-  \rowcard{\chip{02}{mint}~~\cardhead{Storage layout}}
-          {\body{Pages instead of row groups, adaptive encodings, blobs, zero-copy reads.}}{}{0.95cm}
-  \rowcard{\chip{03}{deep}~~\cardhead{Index tradeoffs}}
-          {\body{IVF-PQ and HNSW variants: memory, build cost, recall, update behaviour.}}{}{0.95cm}
-  \rowcard{\chip{04}{mint}~~\cardhead{Filtered search}}
-          {\body{Predicate pushdown, prefilter vs postfilter, scalar and full-text indexes.}}{}{0.95cm}
-  \rowcard{\chip{05}{deep}~~\cardhead{Production reality}}
-          {\body{Versioning, ingestion patterns, and the pitfalls that cost us time.}}{}{0.95cm}
-  \note{Signpost the talk. The last section is the one people remember --- leave time for it.}
-\end{frame}
+% ---------------------------------------------------------------------------
+\slide{1}{Title}{Hundreds of Millions of Multimodal Embeddings}
 
-% ============================================================ 3 - workload
-\begin{frame}[plain]
-  \head{The workload}{What a real multimodal corpus looks like}
-  \begin{tcbraster}[raster columns=4, raster column skip=5pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}
-      {\color{deep}\fontsize{20}{22}\selectfont\bfseries 100M+}\\[6pt]
-      {\color{mint}\scriptsize\bfseries embeddings}\\[4pt]
-      \body{text, image, and audio vectors in one logical corpus}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      {\color{deep}\fontsize{20}{22}\selectfont\bfseries 1152-d}\\[6pt]
-      {\color{mint}\scriptsize\bfseries per vector}\\[4pt]
-      \body{SigLIP 2 image vectors; 1024-d for e5 text vectors}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      {\color{deep}\fontsize{20}{22}\selectfont\bfseries 2.3 TB}\\[6pt]
-      {\color{mint}\scriptsize\bfseries of raw vectors}\\[4pt]
-      \body{500M $\times$ 1152-d float32 --- before any index is built}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      {\color{deep}\fontsize{17}{19}\selectfont\bfseries 10--100$\times$}\\[9pt]
-      {\color{mint}\scriptsize\bfseries payload}\\[4pt]
-      \body{the clips, frames, and audio the vectors point at}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{6pt}
-  \begin{tcolorbox}[darkcard]
-    \cardheadc{The uncomfortable arithmetic}{amber}\\[5pt]
-    {\color{white}\ttfamily\small 500,000,000 vectors ~$\times$~ 1152 dims ~$\times$~ 4 bytes ~=~ 2,304 GB}\\[6pt]
-    \body{That is the float32 payload alone: no index structures, no metadata, no
-    keyframes, no clips. Whatever you do next has to survive not fitting in memory.}
-  \end{tcolorbox}
-  \note{Land the point that the interesting constraint is arithmetic, not algorithms.
-  Once the vectors alone exceed RAM on any sane box, a design that assumes a
-  memory-resident index is already out.}
-\end{frame}
+Kicker: Multimodal retrieval at scale.
 
-% =============================================================== 4 - chart
-\begin{frame}[plain]
-  \head{The workload}{Raw vector bytes, before you index anything}
-  \begin{columns}[T]
-    \begin{column}{0.61\textwidth}
-      \begin{tikzpicture}
-        \begin{axis}[
-          width=\textwidth, height=4.55cm,
-          ybar, bar width=15pt,
-          ymin=0, ymax=2600, ytick={0,500,...,2500},
-          symbolic x coords={10M,50M,100M,250M,500M},
-          xtick={10M,50M,100M,250M,500M},
-          axis lines=left,
-          axis line style={draw=grid},
-          tick style={draw=none},
-          ymajorgrids, grid style={draw=grid},
-          xticklabel style={font=\scriptsize, color=muted},
-          yticklabel style={font=\tiny, color=muted},
-          nodes near coords, every node near coord/.append style={font=\tiny, color=deep},
-          enlarge x limits=0.12,
-        ]
-        \addplot[fill=mint, draw=none, bar shift=0pt] coordinates {(10M,46) (50M,230) (100M,461)};
-        \addplot[fill=deep, draw=none, bar shift=0pt] coordinates {(250M,1152) (500M,2304)};
-        \end{axis}
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.36\textwidth}
-      \begin{tcolorbox}[card, height from=4.75cm to 6.7cm]
-        \cardhead{Read this as a floor}\\[6pt]
-        \body{\begin{tight}
-          \item 1152-d SigLIP 2 vectors, float32, decimal GB.
-          \item An IVF-PQ index adds centroids and codes; an HNSW graph adds edges --- both on top of this.
-          \item Payload (clips, frames, audio) is typically an order of magnitude larger again.
-          \item Re-embedding with a new model doubles it until the old column is dropped.
-        \end{tight}}
-      \end{tcolorbox}
-    \end{column}
-  \end{columns}
-  \foot{Arithmetic, not a benchmark --- vector count $\times$ dimensions $\times$ 4 bytes.}
-  \note{Deliberately not a benchmark: it is multiplication. The point is that the shape
-  of the curve is set before you pick a database, so storage layout is a first-class
-  decision rather than an implementation detail.}
-\end{frame}
+Subtitle: Where traditional vector stores run out of road --- and how the columnar Lance
+format handles storage, indexing, and filtered search at that size.
 
-% ======================================================== 5 - three systems
-\begin{frame}[plain]
-  \head{What breaks}{The three-system stack everybody starts with}
-  \begin{tcbraster}[raster columns=3, raster column skip=6pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}
-      \cardheadc{Vector DB}{mint}\\[3pt]
-      \body{vectors + a little metadata}\\[5pt]
-      \body{\begin{tight}\item Index in RAM \item Opaque storage \item Rebuild to change anything\end{tight}}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \cardheadc{Object store}{deep}\\[3pt]
-      \body{images, clips, audio, frames}\\[5pt]
-      \body{\begin{tight}\item No query surface \item One GET per row \item Lifecycle drift\end{tight}}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \cardheadc{Relational DB}{rust}\\[3pt]
-      \body{the metadata of record}\\[5pt]
-      \body{\begin{tight}\item Joins across systems \item Filters land in the wrong tier \item Own backup story\end{tight}}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{6pt}
-  \begin{tcolorbox}[darkcard]
-    \cardheadc{Three copies of the truth, three failure modes, one join key}{amber}\\[5pt]
-    \body{Every consistency bug in this stack shows up as a search result that points
-    at an object that no longer exists --- or at the wrong one.}
-  \end{tcolorbox}
-  \note{Ask for a show of hands on who runs this stack. The failure everyone recognises
-  is the dangling reference: search says row 41,332,908, the object store 404s, and
-  nothing in the vector DB knows.}
-\end{frame}
+Presenter: Justin Miller, Senior Software Engineer, LanceDB.
 
-% ======================================================== 6 - failure modes
-\begin{frame}[plain]
-  \head{What breaks}{Six things that stop working around 100M}
-  \begin{tcbraster}[raster columns=2, raster column skip=6pt, raster row skip=6pt,
-                    raster equal height=rows, raster every box/.style={card}]
-    \begin{tcolorbox}
-      \chip{01}{mint}~~\cardhead{Memory-resident indexes}\\[4pt]
-      \body{HNSW graphs want to live in RAM. At 100M+ that is a fleet, not a node.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{02}{deep}~~\cardhead{No random access}\\[4pt]
-      \body{Row-group formats make you read megabytes to answer a single-row lookup.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{03}{mint}~~\cardhead{Filtered ANN degrades}\\[4pt]
-      \body{Postfiltering a top-k that was never selective returns an empty page.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{04}{deep}~~\cardhead{No versioning}\\[4pt]
-      \body{``Which embedding model produced this row?'' has no answer in the data.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{05}{mint}~~\cardhead{Re-embedding is a rebuild}\\[4pt]
-      \body{A new model means a full rewrite plus a full reindex, offline.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{06}{deep}~~\cardhead{Ingest amplifies writes}\\[4pt]
-      \body{Small batches fragment; large batches stall the writer and the index.}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \note{These six map one-to-one onto the rest of the deck. Storage layout answers 2
-  and 6, index choice answers 1, filtered search answers 3, versioning answers 4 and 5.}
-\end{frame}
+\note{This is a systems talk, not a model talk. Everything here is about what happens
+after the embeddings exist. Two threads run through it: the Lance format itself, and a
+real open-source video search pipeline (video-lance) that exercises every part of it.}
 
-% ======================================================= 7 - divider format
-\begin{darkframe}
-\begin{frame}[plain]
-  \vspace{1.5cm}
-  \begin{columns}[T]
-    \begin{column}{0.66\textwidth}
-      {\color{mint}\fontsize{30}{34}\selectfont\bfseries 01}\\[17pt]
-      {\color{white}\fontsize{22}{26}\selectfont\bfseries The format}\\[10pt]
-      {\color{ice}\footnotesize Columnar storage designed for random access, not just for scans.}
-    \end{column}
-    \begin{column}{0.30\textwidth}\hfill\motif[0.8]\end{column}
-  \end{columns}
-  \note{Lance is open source and Arrow-native; LanceDB is the database built on it.}
-\end{frame}
-\end{darkframe}
+% ---------------------------------------------------------------------------
+\slide{2}{Roadmap}{Five questions, in order}
 
-% ========================================================= 8 - one table
-\begin{frame}[plain]
-  \head{Lance}{One table, all four things}
-  \begin{columns}[T]
-    \begin{column}{0.66\textwidth}
-      \rowcard{\chip{1}{mint}~~\cardhead{Vectors}}
-              {\body{Fixed-size float32 lists --- contiguous, decoded into Arrow buffers.}}{}{0.9cm}
-      \rowcard{\chip{2}{deep}~~\cardhead{Payload}}
-              {\body{Images, clips, and audio as blob-encoded columns, stored out of line.}}{}{0.9cm}
-      \rowcard{\chip{3}{mint}~~\cardhead{Metadata}}
-              {\body{Typed columns, filterable with SQL, backed by scalar indexes.}}{}{0.9cm}
-      \rowcard{\chip{4}{deep}~~\cardhead{History}}
-              {\body{Every write is a new dataset version; old versions stay readable.}}{}{0.9cm}
-    \end{column}
-    \begin{column}{0.31\textwidth}
-      \begin{tcolorbox}[darkcard, height from=4.4cm to 6.7cm]
-        \cardheadc{Why it matters}{amber}\\[6pt]
-        \body{The join key disappears. A search result and the bytes it refers to are
-        the same row, written in the same transaction, in the same version of the
-        same dataset.}\\[7pt]
-        \body{That is the whole argument for putting multimodal data in a columnar
-        format instead of splitting it across three systems.}
-      \end{tcolorbox}
-    \end{column}
-  \end{columns}
-  \note{The design bet is that AI workloads are random-access workloads, which is not
-  what the previous generation of columnar formats optimised for.}
-\end{frame}
+\begin{itemize}
+  \item \textbf{01 --- What actually breaks.} Where the vector-DB-plus-blob-store-plus-metadata-DB stack stops scaling.
+  \item \textbf{02 --- Storage layout.} Pages instead of row groups, adaptive encodings, blobs, zero-copy reads.
+  \item \textbf{03 --- Index tradeoffs.} IVF-PQ and HNSW variants: memory, build cost, recall, update behaviour.
+  \item \textbf{04 --- Filtered search.} Predicate pushdown, prefilter vs postfilter, scalar and full-text indexes.
+  \item \textbf{05 --- Production reality.} Versioning, ingestion patterns, and the pitfalls that cost us time.
+\end{itemize}
 
-% ==================================================== 9 - pages not groups
-\begin{frame}[plain]
-  \head{Storage layout}{Pages, not row groups}
-  \begin{tcbraster}[raster columns=2, raster column skip=6pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}
-      \cardheadc{Parquet-style row groups}{muted}\\[6pt]
-      \body{\begin{tight}
-        \item Rows are grouped first, then split into column chunks.
-        \item A row group is the unit of both compression and access.
-        \item Reading one row means touching every column chunk in its group.
-        \item Great for full scans; expensive for point lookups.
-      \end{tight}}
-    \end{tcolorbox}
-    \begin{tcolorbox}[darkcard]
-      \cardheadc{Lance pages}{amber}\\[6pt]
-      \body{\begin{tight}
-        \item No row groups. Each column is paged independently.
-        \item Columns may have different page counts and layouts.
-        \item A contiguous row range costs a small, predictable number of I/O operations.
-        \item Tuned for object storage and NVMe, where IOPS are the budget.
-      \end{tight}}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{6pt}
-  \begin{tcolorbox}[card]
-    \cardhead{The consequence}~~~\body{Fetching 100 scattered rows to rerank them is a
-    normal operation, not a table scan you apologise for. Every re-ranking and
-    payload-fetch pattern in this talk depends on that.}
-  \end{tcolorbox}
-  \note{This is the single most important structural difference. Vector search is a
-  random-access workload: the index gives you row ids, and then you need those rows.}
-\end{frame}
+\note{Signpost the talk. The last section is the one people remember --- leave time for it.}
 
-% ================================================= 10 - structural encodings
-\begin{frame}[plain]
-  \head{Storage layout}{Adaptive structural encodings}
-  \lede{Lance 2.1 picks a structural encoding per column based on the shape of the
-  data, rather than applying one strategy everywhere.}\\[5pt]
-  \begin{tcbraster}[raster columns=2, raster column skip=6pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}
-      \chip{S}{mint}~~\cardhead{Mini-block}\\[4pt]
-      \body{\begin{tight}
-        \item For small values: scalars, short strings, fixed-width fields.
-        \item Many values are packed into one compressible block.
-        \item Optimises compression without giving up bounded random access.
-      \end{tight}}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{L}{deep}~~\cardhead{Full-zip}\\[4pt]
-      \body{\begin{tight}
-        \item For large values: embeddings, long text, binary payloads.
-        \item Values stay individually addressable, not buried in a block.
-        \item Optimises random access, which is what vector workloads do.
-      \end{tight}}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{6pt}
-  \begin{tcolorbox}[darkcard]
-    \cardheadc{Why two, and not one}{amber}\\[5pt]
-    \body{A single encoding forces a choice between scan throughput and point-lookup
-    latency. A multimodal table has both kinds of column side by side --- a 4-byte
-    timestamp and a 4.6\,KB vector --- so the format decides per column instead of
-    making you decide per table.}
-  \end{tcolorbox}
-  \note{If someone asks for the details, point at the Lance research paper on adaptive
-  structural encodings.}
-\end{frame}
+% ---------------------------------------------------------------------------
+\slide{3}{The workload}{What a real multimodal corpus looks like}
 
-% ========================================================= 11 - zero copy
-\begin{frame}[plain]
-  \head{Storage layout}{Vectors as first-class columns}
-  \begin{columns}[T]
-    \begin{column}{0.585\textwidth}
-      \begin{tcolorbox}[darkcard, height from=2.1cm to 6.7cm]
-        \cardheadc{Schema, as stored}{amber}\\[6pt]
-        {\color{ice}\ttfamily\fontsize{6.4}{9}\selectfont
-          text\_embedding \ \ \ fixed\_size\_list<float32>[1024]\\
-          visual\_embedding \ fixed\_size\_list<float32>[1152]\\
-          keyframe\_jpeg \ \ \ \ large\_binary \ \{"lance-encoding:blob": "true"\}\\
-          clip\_bytes \ \ \ \ \ \ \ large\_binary \ \{"lance-encoding:blob": "true"\}}
-      \end{tcolorbox}
-      \begin{tcolorbox}[card, height from=2.35cm to 6.7cm]
-        \cardhead{Fixed-size means contiguous}\\[5pt]
-        \body{\begin{tight}
-          \item The width is in the schema, so there is no per-row length prefix and no offset chase.
-          \item Decoding lands in an Arrow buffer that numpy and torch can wrap without a copy.
-          \item Scanning a vector column touches only that column --- the 4.6\,KB payload columns stay on disk.
-        \end{tight}}
-      \end{tcolorbox}
-    \end{column}
-    \begin{column}{0.385\textwidth}
-      \begin{tcolorbox}[card, height from=4.62cm to 6.7cm]
-        \cardhead{Zero-copy in practice}\\[5pt]
-        \body{The expensive part of a query at this scale is rarely the distance
-        arithmetic. It is deserialisation: turning stored bytes into something a
-        model can use.}\\[6pt]
-        \body{Arrow-native decoding removes that step for the vector columns; blob
-        encoding removes it for the payload columns by not reading them until you
-        ask.}\\[6pt]
-        \begin{tcolorbox}[flatdark]
-          \body{Rule of thumb: a column outside your projection should cost nothing.}
-        \end{tcolorbox}
-      \end{tcolorbox}
-    \end{column}
-  \end{columns}
-  \note{The schema on this slide is the real video-lance schema --- 1024-d e5 text
-  vectors, 1152-d SigLIP 2 image vectors, and two blob columns in the same table.}
-\end{frame}
+\begin{itemize}
+  \item \textbf{100M+ embeddings} --- text, image, and audio vectors in one logical corpus.
+  \item \textbf{1152-d per vector} --- SigLIP 2 image vectors; 1024-d for e5 text vectors.
+  \item \textbf{2.3 TB of raw vectors} --- 500M $\times$ 1152-d float32, before any index is built.
+  \item \textbf{10--100$\times$ payload} --- the clips, frames, and audio the vectors point at.
+\end{itemize}
 
-% ============================================================== 12 - blobs
-\begin{frame}[plain]
-  \head{Storage layout}{Blob columns: the payload lives in the table}
-  \begin{tcbraster}[raster columns=3, raster column skip=6pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}
-      \chip{1}{mint}~~\cardhead{Write}\\[5pt]
-      \body{Bytes go into the column. Lance stores them out of line and keeps a
-      descriptor in the column itself.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{2}{deep}~~\cardhead{Scan}\\[5pt]
-      \body{A normal read returns descriptors, not bytes. Scans stay narrow no matter
-      how big the payload is.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \chip{3}{mint}~~\cardhead{Take}\\[5pt]
-      \body{Ask for the bytes explicitly, by row id, and only for the rows you are
-      actually going to show.}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{6pt}
-  \begin{tcolorbox}[darkcard]
-    \begin{minipage}[t]{0.53\textwidth}
-      \cardheadc{Pitfall \#1 --- descriptors are not bytes}{amber}\\[5pt]
-      \body{The first thing every new team member hits: reading a blob column the
-      ordinary way returns a descriptor struct, and the code downstream fails
-      somewhere far away. Wrap it once, at the storage boundary, and never read those
-      columns directly again.}
-    \end{minipage}\hfill
-    \begin{minipage}[t]{0.43\textwidth}
-      \vspace{2pt}
-      {\color{ice}\ttfamily\fontsize{6.6}{9.5}\selectfont
-        \# one wrapper, used everywhere\\
-        store.read\_segment\_blob(\\
-        \ \ \ \ tables, segment\_id, "clip\_bytes"\\
-        )\\[4pt]
-        \# \ -> resolve segment\_id to \_rowid\\
-        \# \ -> dataset.take\_blobs(col, ids=[rowid])}
-    \end{minipage}
-  \end{tcolorbox}
-  \note{This is a real pitfall from video-lance: clips and keyframes are Blob V1
-  columns, and every read goes through one helper.}
-\end{frame}
+\blk{The uncomfortable arithmetic}{500,000,000 vectors $\times$ 1152 dims $\times$ 4 bytes = 2,304 GB.}
 
-% ========================================================= 13 - versioning
-\begin{frame}[plain]
-  \head{Storage layout}{Versioning is a storage feature, not a workflow}
-  \rowcard{\chip{v}{mint}~~\cardhead{Every write is a version}}
-          {\body{Appends, updates, deletes, and index builds each commit a new manifest. Readers keep reading the old one.}}{}{1.05cm}
-  \rowcard{\chip{v}{deep}~~\cardhead{Time travel is a read}}
-          {\body{Open version 41 and query it. No restore, no snapshot job, no second copy of the data.}}{}{1.05cm}
-  \rowcard{\chip{v}{mint}~~\cardhead{Schema evolution is cheap}}
-          {\body{Add a column of new-model embeddings alongside the old one; backfill; cut over; drop the old column.}}{}{1.05cm}
-  \rowcard{\chip{v}{deep}~~\cardhead{Reproducibility is free}}
-          {\body{``Which rows did that eval run see?'' is answerable, because the version it read still exists.}}{}{1.05cm}
-  \foot{The migration pattern that matters: a new embedding model is a new column, not a new database.}
-  \note{Emphasise the migration story. Teams re-embed far more often than they expect
-  to, and the cost of re-embedding is what determines whether they ever upgrade.}
-\end{frame}
+That is the float32 payload alone: no index structures, no metadata, no keyframes, no
+clips. Whatever you do next has to survive not fitting in memory.
 
-% ====================================================== 14 - divider index
-\begin{darkframe}
-\begin{frame}[plain]
-  \vspace{1.5cm}
-  \begin{columns}[T]
-    \begin{column}{0.66\textwidth}
-      {\color{mint}\fontsize{30}{34}\selectfont\bfseries 02}\\[17pt]
-      {\color{white}\fontsize{22}{26}\selectfont\bfseries The indexes}\\[10pt]
-      {\color{ice}\footnotesize IVF-PQ and HNSW are not competitors. They are different budgets.}
-    \end{column}
-    \begin{column}{0.30\textwidth}\hfill\motif[0.8]\end{column}
-  \end{columns}
-\end{frame}
-\end{darkframe}
+\note{The interesting constraint is arithmetic, not algorithms. Once the vectors alone
+exceed RAM on any sane box, a design that assumes a memory-resident index is already out.}
 
-% ========================================================= 15 - ivf vs hnsw
-\begin{frame}[plain]
-  \head{Index tradeoffs}{IVF-PQ vs HNSW, honestly}
-  \begin{tcbraster}[raster columns=2, raster column skip=6pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}[darkcard]
-      {\color{amber}\normalsize\bfseries IVF-PQ}\\[3pt]
-      {\color{mint}\scriptsize\bfseries Partition, then compress}\\[5pt]
-      \body{\begin{tight}
-        \item Memory: codes are bytes, not floats --- 64$\times$ smaller is routine.
-        \item Build: k-means over a sample, then encode. Scales with cores.
-        \item Recall: tuned with nprobes and a refine pass over true vectors.
-        \item Updates: new data lands in new fragments; reindex incrementally.
-        \item Weakness: needs rows to train. Small tables get nothing.
-      \end{tight}}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      {\color{deep}\normalsize\bfseries HNSW}\\[3pt]
-      {\color{mint}\scriptsize\bfseries Navigate a graph}\\[5pt]
-      \body{\begin{tight}
-        \item Memory: the graph wants residency. That is the cost story.
-        \item Build: slower, and harder to parallelise across a large corpus.
-        \item Recall: excellent at low latency, tuned with ef\_search.
-        \item Updates: incremental inserts work; deletes age the graph badly.
-        \item Weakness: at hundreds of millions, the graph is your infra bill.
-      \end{tight}}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{6pt}
-  \begin{tcolorbox}[card]
-    {\color{deep}\scriptsize\bfseries Rule of thumb: below \textasciitilde10M vectors, pick whichever is
-    easier to operate. Above \textasciitilde100M, the question is not recall --- it is how many bytes
-    per vector you are willing to keep resident.}
-  \end{tcolorbox}
-  \note{The hybrid forms --- IVF-HNSW-PQ and IVF-HNSW-SQ --- sit between the two:
-  partition first, then use a graph inside each partition.}
-\end{frame}
+% ---------------------------------------------------------------------------
+\slide{4}{The workload}{Raw vector bytes, before you index anything}
 
-% ====================================================== 16 - memory chart
-\begin{frame}[plain]
-  \head{Index tradeoffs}{Bytes per vector is the real decision}
-  \begin{columns}[T]
-    \begin{column}{0.60\textwidth}
-      \begin{tikzpicture}
-        \begin{axis}[
-          width=\textwidth, height=4.4cm,
-          xbar, bar width=17pt,
-          xmin=0, xmax=470, xtick={0,50,...,450},
-          symbolic y coords={{PQ, 64 x 8-bit},{SQ, 8-bit},{float32 (flat)}},
-          ytick={{PQ, 64 x 8-bit},{SQ, 8-bit},{float32 (flat)}},
-          axis lines=left,
-          axis line style={draw=grid},
-          tick style={draw=none},
-          xmajorgrids, grid style={draw=grid},
-          yticklabel style={font=\scriptsize, color=muted},
-          xticklabel style={font=\tiny, color=muted},
-          nodes near coords, every node near coord/.append style={font=\scriptsize, color=deep},
-          enlarge y limits=0.25,
-        ]
-        \addplot[fill=amber, draw=none, bar shift=0pt] coordinates {(6.4,{PQ, 64 x 8-bit})};
-        \addplot[fill=mint, draw=none, bar shift=0pt] coordinates {(102.4,{SQ, 8-bit})};
-        \addplot[fill=deep, draw=none, bar shift=0pt] coordinates {(409.6,{float32 (flat)})};
-        \end{axis}
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.37\textwidth}
-      \begin{tcolorbox}[darkcard, height from=4.6cm to 6.7cm]
-        \cardheadc{What you trade}{amber}\\[6pt]
-        \body{\begin{tight}
-          \item SQ: \textasciitilde4$\times$ smaller, small recall cost, cheap to compute.
-          \item PQ: \textasciitilde64$\times$ smaller, real recall cost --- pay it back with a refine pass over the true vectors.
-          \item Refine only works if fetching the true vectors is cheap. See: random access.
-        \end{tight}}
-      \end{tcolorbox}
-    \end{column}
-  \end{columns}
-  \foot{Resident bytes for 100M $\times$ 1024-d vectors (GB). Arithmetic, not a benchmark --- quantised payload only, excluding centroids, graph edges, and row ids.}
-  \note{The last bullet is the punchline of the whole talk: aggressive quantisation is
-  only viable if you can cheaply fetch the exact vectors for the top candidates, and
-  that is a storage-format property, not an index property.}
-\end{frame}
+Chart --- raw float32 payload by corpus size (1152-d vectors, decimal GB):
 
-% ============================================================== 17 - knobs
-\begin{frame}[plain]
-  \head{Index tradeoffs}{The four knobs that actually move the needle}
-  \rowcard{{\color{mint}\ttfamily\small num\_partitions}}
-          {\body{Roughly sqrt(rows). Too few and every probe scans too much; too many and training gets thin.}}{}{1.02cm}
-  \rowcard{{\color{deep}\ttfamily\small num\_sub\_vectors}}
-          {\body{Must divide the dimension. More sub-vectors means better recall and a bigger index.}}{}{1.02cm}
-  \rowcard{{\color{mint}\ttfamily\small nprobes}}
-          {\body{The latency dial you tune in production. Raise it until recall plateaus, then stop.}}{}{1.02cm}
-  \rowcard{{\color{deep}\ttfamily\small refine\_factor}}
-          {\body{Over-fetch by this multiple, then rescore against true vectors. The cheapest recall you can buy.}}{}{1.02cm}
-  \begin{tcolorbox}[darkcard]
-    {\color{ice}\scriptsize\bfseries Tune in that order. Changing partitions or sub-vectors means a
-    rebuild; nprobes and refine\_factor are per-query.}
-  \end{tcolorbox}
-  \note{Fix a recall target first, then find the cheapest configuration that hits it.
-  Teams routinely over-build indexes because they never measured the recall they needed.}
-\end{frame}
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Vectors} & \textbf{Payload (GB)} \\
+\midrule
+10M  & 46 \\
+50M  & 230 \\
+100M & 461 \\
+250M & 1,152 \\
+500M & 2,304 \\
+\bottomrule
+\end{tabular}
+\end{center}
 
-% ==================================================== 18 - filtered search
-\begin{frame}[plain]
-  \head{Filtered search}{Predicate pushdown, and the prefilter question}
-  \begin{tcbraster}[raster columns=2, raster column skip=6pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}
-      \cardheadc{Postfilter}{muted}\\[5pt]
-      \body{\begin{tight}
-        \item Take top-k from the index, then drop rows that fail the predicate.
-        \item Fast, and correct --- until the predicate is selective.
-        \item Classic symptom: a narrow filter returns two results instead of ten.
-      \end{tight}}
-    \end{tcolorbox}
-    \begin{tcolorbox}[darkcard]
-      \cardheadc{Prefilter}{amber}\\[5pt]
-      \body{\begin{tight}
-        \item Evaluate the predicate first, then search only the surviving rows.
-        \item Needs a scalar index to be cheap --- otherwise it is a scan.
-        \item Stable top-k regardless of how narrow the filter is. LanceDB's default.
-      \end{tight}}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{7pt}
-  \cardhead{Which index makes the predicate cheap}\\[5pt]
-  \begin{tcbraster}[raster columns=4, raster column skip=5pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}{\color{mint}\ttfamily\scriptsize BTREE}\\[4pt]
-      \body{high-cardinality columns: timestamps, ids, durations}\end{tcolorbox}
-    \begin{tcolorbox}{\color{deep}\ttfamily\scriptsize BITMAP}\\[4pt]
-      \body{low-cardinality columns: source, language, label}\end{tcolorbox}
-    \begin{tcolorbox}{\color{mint}\ttfamily\scriptsize LABEL\_LIST}\\[4pt]
-      \body{list columns queried with contains-any / contains-all}\end{tcolorbox}
-    \begin{tcolorbox}{\color{deep}\ttfamily\scriptsize INVERTED}\\[4pt]
-      \body{full-text search over the text column (BM25)}\end{tcolorbox}
-  \end{tcbraster}
-  \note{Predicate pushdown is what makes prefiltering viable: the filter is evaluated
-  in the scan, against a scalar index, before any distance is computed.}
-\end{frame}
+\blk{Read this as a floor}{}
+\begin{itemize}
+  \item 1152-d SigLIP 2 vectors, float32, decimal GB.
+  \item An IVF-PQ index adds centroids and codes; an HNSW graph adds edges --- both on top of this.
+  \item Payload (clips, frames, audio) is typically an order of magnitude larger again.
+  \item Re-embedding with a new model doubles it until the old column is dropped.
+\end{itemize}
 
-% ==================================================== 19 - divider numbers
-\begin{darkframe}
-\begin{frame}[plain]
-  \vspace{1.5cm}
-  \begin{columns}[T]
-    \begin{column}{0.66\textwidth}
-      {\color{mint}\fontsize{30}{34}\selectfont\bfseries 03}\\[17pt]
-      {\color{white}\fontsize{22}{26}\selectfont\bfseries Benchmarks}\\[10pt]
-      {\color{ice}\footnotesize Measure the thing your users wait for --- not the thing that is easy to time.}
-    \end{column}
-    \begin{column}{0.30\textwidth}\hfill\motif[0.8]\end{column}
-  \end{columns}
-\end{frame}
-\end{darkframe}
+Caption: arithmetic, not a benchmark --- vector count $\times$ dimensions $\times$ 4 bytes.
 
-% ======================================================== 20 - methodology
-\begin{frame}[plain]
-  \head{Benchmarks}{How to measure so the number survives review}
-  \rowcard{\chip{01}{mint}~~\cardhead{Report recall with latency}}
-          {\body{A p50 without a recall@k next to it is not a result. Fix recall, then compare latency.}}{}{0.92cm}
-  \rowcard{\chip{02}{deep}~~\cardhead{Separate cold from warm}}
-          {\body{Cold object-store reads and warm page-cache reads are different systems. Publish both.}}{}{0.92cm}
-  \rowcard{\chip{03}{mint}~~\cardhead{Use a real query distribution}}
-          {\body{Random vectors from the index are the easiest queries there are. Replay production queries.}}{}{0.92cm}
-  \rowcard{\chip{04}{deep}~~\cardhead{Measure the filtered path}}
-          {\body{Unfiltered ANN is the case you never ship. Benchmark at 1\%, 10\%, and 50\% selectivity.}}{}{0.92cm}
-  \rowcard{\chip{05}{mint}~~\cardhead{Include the payload fetch}}
-          {\body{Users wait for the clip, not for the distance computation. Time the end-to-end request.}}{}{0.92cm}
-  \foot{Every one of these was learned by publishing a number that did not hold up.}
-  \note{This slide is the honest one. It sets up the results slide: the numbers there
-  come from a specific machine and a specific corpus, and the method matters more than
-  the digits.}
-\end{frame}
+\note{Deliberately not a benchmark: it is multiplication. The shape of the curve is set
+before you pick a database, so storage layout is a first-class decision rather than an
+implementation detail.}
 
-% ============================================================ 21 - results
-\begin{frame}[plain]
-  \head{Benchmarks}{The results table}
-  \lede{Fill from your own run --- hardware, corpus, and model make these numbers
-  yours, not portable.}\\[8pt]
-  {\scriptsize
-  \renewcommand{\arraystretch}{1.32}
-  \setlength{\tabcolsep}{8pt}
-  \rowcolors{2}{white}{tint}
-  \begin{tabular}{@{}>{\raggedright\arraybackslash}m{0.40\textwidth}
-                    >{\centering\arraybackslash}m{0.15\textwidth}
-                    >{\centering\arraybackslash}m{0.15\textwidth}
-                    >{\centering\arraybackslash}m{0.15\textwidth}@{}}
-    \rowcolor{ink}
-    {\color{white}\bfseries Metric} & {\color{white}\bfseries IVF-PQ} &
-    {\color{white}\bfseries IVF-SQ} & {\color{white}\bfseries HNSW-SQ}\\
-    {\color{deep} Index build time}        & --- & --- & ---\\
-    {\color{deep} Index size on disk}      & --- & --- & ---\\
-    {\color{deep} Resident memory}         & --- & --- & ---\\
-    {\color{deep} recall@10 (unfiltered)}  & --- & --- & ---\\
-    {\color{deep} p50 / p95 latency, warm} & --- & --- & ---\\
-    {\color{deep} p50 / p95 latency, cold} & --- & --- & ---\\
-    {\color{deep} p95 at 1\% selectivity}  & --- & --- & ---\\
-    {\color{deep} End-to-end with payload} & --- & --- & ---\\
-  \end{tabular}}
-  \foot{Same corpus, same query set, same box --- only the index configuration changes.}
-  \note{SPEAKER: this table is intentionally empty. Run the sweep on the hardware you
-  are presenting from and paste the numbers in --- a benchmark borrowed from someone
-  else's cluster is the fastest way to lose a technical audience.}
-\end{frame}
+% ---------------------------------------------------------------------------
+\slide{5}{What breaks}{The three-system stack everybody starts with}
 
-% ======================================================= 22 - divider prod
-\begin{darkframe}
-\begin{frame}[plain]
-  \vspace{1.5cm}
-  \begin{columns}[T]
-    \begin{column}{0.66\textwidth}
-      {\color{mint}\fontsize{30}{34}\selectfont\bfseries 04}\\[17pt]
-      {\color{white}\fontsize{22}{26}\selectfont\bfseries In production}\\[10pt]
-      {\color{ice}\footnotesize A working pipeline, and the mistakes that shaped it.}
-    \end{column}
-    \begin{column}{0.30\textwidth}\hfill\motif[0.8]\end{column}
-  \end{columns}
-\end{frame}
-\end{darkframe}
+\blk{Vector DB}{vectors + a little metadata}
+\begin{itemize}
+  \item Index in RAM
+  \item Opaque storage
+  \item Rebuild to change anything
+\end{itemize}
 
-% ========================================================= 23 - case study
-\begin{frame}[plain]
-  \head{Case study}{video-lance: multimodal search over a video library}
-  \lede{An open-source pipeline that indexes a directory of videos into a Lance store
-  and searches it. Small enough to read in an afternoon; large enough to hit every
-  pitfall in this talk.}\\[8pt]
-  \rowcard{{\color{deep}\ttfamily\small videos}~~\body{one row per file}}
-          {\body{duration, fps, codec, size, full transcript, segmentation config}}{}{1.0cm}
-  \rowcardd{{\color{amber}\ttfamily\small segments}~~\body{one row per time window}}
-           {{\color{white}\scriptsize text, 1024-d text vector, 1152-d visual vector,
-             keyframe JPEG, MP4 clip}}{}{1.0cm}
-  \rowcard{{\color{deep}\ttfamily\small \_metadata}~~\body{key / value}}
-          {\body{the embedding model identifiers this store was built with}}{}{1.0cm}
-  \begin{tcolorbox}[card]
-    {\color{deep}\scriptsize\bfseries Two of those segment columns are blob-encoded: the
-    search result and the video it plays are the same row.}
-  \end{tcolorbox}
-  \note{Keep this short --- it exists to make the next three slides concrete. Segments
-  are overlapping time windows with a transcript, a keyframe, and a clip.}
-\end{frame}
+\blk{Object store}{images, clips, audio, frames}
+\begin{itemize}
+  \item No query surface
+  \item One GET per row
+  \item Lifecycle drift
+\end{itemize}
 
-% =========================================================== 24 - pipeline
-\begin{frame}[plain]
-  \head{Case study}{Ingest is eight stages, and every one can decline}
-  \begin{tcbraster}[raster columns=8, raster column skip=4pt, raster equal height=rows,
-                    raster every box/.style={card, left=2pt, right=2pt, halign=flush center}]
-    \begin{tcolorbox}\stage{1}{mint}{Probe}{ffprobe}\end{tcolorbox}
-    \begin{tcolorbox}\stage{2}{deep}{Transcribe}{Whisper}\end{tcolorbox}
-    \begin{tcolorbox}\stage{3}{mint}{Segment}{windows}\end{tcolorbox}
-    \begin{tcolorbox}\stage{4}{deep}{Clip}{ffmpeg}\end{tcolorbox}
-    \begin{tcolorbox}\stage{5}{mint}{Frame}{keyframe}\end{tcolorbox}
-    \begin{tcolorbox}\stage{6}{deep}{Text}{e5 embed}\end{tcolorbox}
-    \begin{tcolorbox}\stage{7}{mint}{Vision}{SigLIP 2}\end{tcolorbox}
-    \begin{tcolorbox}[darkcard, left=2pt, right=2pt, halign=flush center]
-      \chipd{8}{amber}{ink}\\[4pt]{\color{white}\tiny\bfseries Write}\\[2pt]{\tiny Lance}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \vspace{3pt}
-  \rowcard{\cardhead{is\_ready() gates the chain}}
-          {\body{The first stage that is not ready ends the run for that file. Idempotent re-ingest is a skip, not a special case.}}{}{0.92cm}
-  \rowcard{\cardhead{Failures are per-video}}
-          {\body{One unreadable file reports a failed result; the batch keeps going.}}{}{0.92cm}
-  \rowcard{\cardhead{Nothing partial is written}}
-          {\body{The write stage refuses unless every segment has a clip, a keyframe, and both embeddings.}}{}{0.92cm}
-  \note{The stage protocol is three members: a name, is\_ready, and run. Everything
-  else --- skipping, forcing, resuming --- falls out of is\_ready.}
-\end{frame}
+\blk{Relational DB}{the metadata of record}
+\begin{itemize}
+  \item Joins across systems
+  \item Filters land in the wrong tier
+  \item Own backup story
+\end{itemize}
 
-% ======================================================== 25 - search modes
-\begin{frame}[plain]
-  \head{Case study}{Three retrieval paths over one table}
-  \begin{tcbraster}[raster columns=3, raster column skip=6pt, raster equal height=rows,
-                    raster every box/.style={card}]
-    \begin{tcolorbox}{\color{mint}\ttfamily\normalsize text}\\[5pt]
-      \body{e5 vector search fused with BM25 full-text over the transcript.}\end{tcolorbox}
-    \begin{tcolorbox}{\color{deep}\ttfamily\normalsize visual}\\[5pt]
-      \body{SigLIP 2 encodes the query --- text or image --- into the image space.}\end{tcolorbox}
-    \begin{tcolorbox}{\color{rust}\ttfamily\normalsize multi}\\[5pt]
-      \body{Both rankings, fused with a weight you can move at query time.}\end{tcolorbox}
-  \end{tcbraster}
-  \vspace{7pt}
-  \begin{columns}[T]
-    \begin{column}{0.585\textwidth}
-      \begin{tcolorbox}[darkcard, height from=2.55cm to 6.7cm]
-        \cardheadc{Reciprocal-rank fusion}{amber}\\[6pt]
-        {\color{ice}\ttfamily\scriptsize score(d) = SUM\_i \ w\_i / (k + rank\_i(d) + 1) \ \ \ k = 60}\\[7pt]
-        \body{Rank-based, so it fuses scores that are not comparable --- cosine
-        similarity and BM25 --- without calibrating either. Keep each source's raw
-        contribution on the hit; you will want it when a result looks wrong.}
-      \end{tcolorbox}
-    \end{column}
-    \begin{column}{0.385\textwidth}
-      \begin{tcolorbox}[card, height from=2.55cm to 6.7cm]
-        \cardheadc{Pitfall \#2 --- score scales}{rust}\\[6pt]
-        \body{Raw RRF scores sit near 0.01--0.03. Next to a cosine score of 0.82, a
-        perfect hit looks broken to anyone reading the UI.}\\[5pt]
-        \body{Normalise fused scores to a comparable range before display, and keep the
-        raw values for debugging.}
-      \end{tcolorbox}
-    \end{column}
-  \end{columns}
-  \note{The score-scale problem is a support-ticket generator. It is not a ranking bug
-  --- the ordering is right --- but nobody believes a top result scored 0.028.}
-\end{frame}
+\blk{Three copies of the truth, three failure modes, one join key}{}
+Every consistency bug in this stack shows up as a search result that points at an object
+that no longer exists --- or at the wrong one.
 
-% =========================================================== 26 - pitfalls
-\begin{frame}[plain]
-  \head{Production pitfalls}{Six that cost us real time}
-  \begin{tcbraster}[raster columns=2, raster column skip=6pt, raster row skip=6pt,
-                    raster equal height=rows, raster every box/.style={card}]
-    \begin{tcolorbox}[darkcard]
-      \cardheadc{Silent model drift}{amber}\\[4pt]
-      \body{Same dimensions, different model, corrupted search. Persist the model
-      identifiers in the dataset and refuse to write against a mismatch.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \cardhead{The training floor}\\[4pt]
-      \body{Vector indexes need rows to train. Below the floor, skip the build and
-      fall back to brute force --- do not fail the ingest.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \cardhead{Status from state, not strings}\\[4pt]
-      \body{Decide ``index exists'' by listing indexes and counting rows, never by
-      matching an exception message that changes between versions.}
-    \end{tcolorbox}
-    \begin{tcolorbox}[darkcard]
-      \cardheadc{Fragmentation}{amber}\\[4pt]
-      \body{Many small appends make many small fragments, and scans start paying for
-      it. Compact on a schedule, not after someone complains.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \cardhead{Unstable row identity}\\[4pt]
-      \body{Deriving an id from a file path means moving the file orphans every row.
-      Content hashes cost more and hurt less.}
-    \end{tcolorbox}
-    \begin{tcolorbox}
-      \cardhead{Data that does not line up}\\[4pt]
-      \body{Fast seeking snaps to the nearest keyframe, so the clip drifts from the
-      transcript. Accurate seeking costs a re-encode and is worth it.}
-    \end{tcolorbox}
-  \end{tcbraster}
-  \note{Pick two or three to tell as stories depending on time. The model-drift one is
-  the scariest: nothing errors, search just quietly gets worse.}
-\end{frame}
+\note{Ask for a show of hands on who runs this stack. The failure everyone recognises is
+the dangling reference: search says row 41,332,908, the object store 404s, and nothing in
+the vector DB knows.}
 
-% ========================================================== 27 - ingestion
-\begin{frame}[plain]
-  \head{Ingestion}{Patterns that hold up at volume}
-  \rowcard{\chip{1}{mint}~~\cardhead{Batch for fragments}}
-          {\body{Size writes so fragments land in a healthy range. Tiny commits are the most common self-inflicted wound.}}{}{0.94cm}
-  \rowcard{\chip{2}{deep}~~\cardhead{Write first, index once}}
-          {\body{Build indexes after the batch, not per file. Indexing is idempotent --- let the pipeline call it every run.}}{}{0.94cm}
-  \rowcard{\chip{3}{mint}~~\cardhead{Make re-ingest a skip}}
-          {\body{Store the config that produced each row so an unchanged file costs a lookup instead of a GPU hour.}}{}{0.94cm}
-  \rowcard{\chip{4}{deep}~~\cardhead{Keep failures local}}
-          {\body{Per-item error handling, always. A batch that aborts on item 40,000 of 50,000 is a batch you run twice.}}{}{0.94cm}
-  \rowcard{\chip{5}{mint}~~\cardhead{Add columns, do not rewrite}}
-          {\body{New model, new column, backfill, cut over. Versioning makes this a migration instead of an outage.}}{}{0.94cm}
-  \foot{None of these are exotic. All of them were learned the expensive way.}
-  \note{If the audience takes one thing from this section: indexing should be an
-  idempotent step the pipeline always calls, not a manual operation.}
-\end{frame}
+% ---------------------------------------------------------------------------
+\slide{6}{What breaks}{Six things that stop working around 100M}
 
-% ========================================================== 28 - takeaways
-\begin{darkframe}
-\begin{frame}[plain]
-  {\color{mint}\tiny\bfseries TAKEAWAYS}\par\vspace{3pt}
-  {\color{white}\Large\bfseries Four things to leave with}\par\vspace{9pt}
-  \begin{columns}[T]
-    \begin{column}{0.69\textwidth}
-      \begin{tcolorbox}[flatdark, height from=1.05cm to 6.7cm]
-        \chipd{1}{amber}{ink}~~{\color{white}\small\bfseries Storage layout is a retrieval decision}\\[4pt]
-        \body{Quantised indexes, reranking, and payload fetches all rest on it.}
-      \end{tcolorbox}
-      \begin{tcolorbox}[flatdark, height from=1.05cm to 6.7cm]
-        \chipd{2}{mint}{white}~~{\color{white}\small\bfseries Pick an index by byte budget}\\[4pt]
-        \body{At this scale, resident bytes per vector decides more than recall curves do.}
-      \end{tcolorbox}
-      \begin{tcolorbox}[flatdark, height from=1.05cm to 6.7cm]
-        \chipd{3}{amber}{ink}~~{\color{white}\small\bfseries Filter before you search}\\[4pt]
-        \body{Prefiltering with a scalar index is the difference between ten results and two.}
-      \end{tcolorbox}
-      \begin{tcolorbox}[flatdark, height from=1.05cm to 6.7cm]
-        \chipd{4}{mint}{white}~~{\color{white}\small\bfseries Version the data, not the pipeline}\\[4pt]
-        \body{A new column and a cutover, never a rebuild and an outage.}
-      \end{tcolorbox}
-    \end{column}
-    \begin{column}{0.27\textwidth}
-      \vspace{0.5cm}\hfill\motif[0.72]
-    \end{column}
-  \end{columns}
-  \note{Land these four, then move to questions. Do not add a fifth.}
-\end{frame}
-\end{darkframe}
+\begin{itemize}
+  \item \textbf{01 Memory-resident indexes.} HNSW graphs want to live in RAM. At 100M+ that is a fleet, not a node.
+  \item \textbf{02 No random access.} Row-group formats make you read megabytes to answer a single-row lookup.
+  \item \textbf{03 Filtered ANN degrades.} Postfiltering a top-k that was never selective returns an empty page.
+  \item \textbf{04 No versioning.} ``Which embedding model produced this row?'' has no answer in the data.
+  \item \textbf{05 Re-embedding is a rebuild.} A new model means a full rewrite plus a full reindex, offline.
+  \item \textbf{06 Ingest amplifies writes.} Small batches fragment; large batches stall the writer and the index.
+\end{itemize}
 
-% ============================================================ 29 - closing
-\begin{darkframe}
-\begin{frame}[plain]
-  \vspace{1.35cm}
-  \begin{columns}[T]
-    \begin{column}{0.66\textwidth}
-      {\color{white}\fontsize{26}{30}\selectfont\bfseries Thank you}\\[13pt]
-      {\color{mint}\small\bfseries Questions --- especially the ones about the numbers.}\\[16pt]
-      \begin{tcolorbox}[flatdark]
-        {\color{white}\small\bfseries Justin Miller}\\[3pt]
-        \body{Senior Software Engineer, LanceDB}\\[7pt]
-        {\color{ice}\ttfamily\fontsize{7}{10}\selectfont
-          lance \ \ \ $\cdot$ \ github.com/lancedb/lance\\
-          lancedb \ $\cdot$ \ github.com/lancedb/lancedb\\
-          demo \ \ \ \ $\cdot$ \ github.com/justinrmiller/lance-video}
-      \end{tcolorbox}
-    \end{column}
-    \begin{column}{0.30\textwidth}
-      \vspace{0.8cm}\hfill\motif[0.85]
-    \end{column}
-  \end{columns}
-  \note{Leave this up during Q\&A.}
-\end{frame}
-\end{darkframe}
+\note{These six map one-to-one onto the rest of the deck. Storage layout answers 2 and 6,
+index choice answers 1, filtered search answers 3, versioning answers 4 and 5.}
+
+% ---------------------------------------------------------------------------
+\slide{7}{Section divider}{01 --- The format}
+
+Columnar storage designed for random access, not just for scans.
+
+\note{Lance is open source and Arrow-native; LanceDB is the database built on it.}
+
+% ---------------------------------------------------------------------------
+\slide{8}{Lance}{One table, all four things}
+
+\begin{itemize}
+  \item \textbf{1 Vectors.} Fixed-size float32 lists --- contiguous, decoded into Arrow buffers.
+  \item \textbf{2 Payload.} Images, clips, and audio as blob-encoded columns, stored out of line.
+  \item \textbf{3 Metadata.} Typed columns, filterable with SQL, backed by scalar indexes.
+  \item \textbf{4 History.} Every write is a new dataset version; old versions stay readable.
+\end{itemize}
+
+\blk{Why it matters}{}
+The join key disappears. A search result and the bytes it refers to are the same row,
+written in the same transaction, in the same version of the same dataset. That is the
+whole argument for putting multimodal data in a columnar format instead of splitting it
+across three systems.
+
+\note{The design bet is that AI workloads are random-access workloads, which is not what
+the previous generation of columnar formats optimised for.}
+
+% ---------------------------------------------------------------------------
+\slide{9}{Storage layout}{Pages, not row groups}
+
+\blk{Parquet-style row groups}{}
+\begin{itemize}
+  \item Rows are grouped first, then split into column chunks.
+  \item A row group is the unit of both compression and access.
+  \item Reading one row means touching every column chunk in its group.
+  \item Great for full scans; expensive for point lookups.
+\end{itemize}
+
+\blk{Lance pages}{}
+\begin{itemize}
+  \item No row groups. Each column is paged independently.
+  \item Columns may have different page counts and layouts.
+  \item A contiguous row range costs a small, predictable number of I/O operations.
+  \item Tuned for object storage and NVMe, where IOPS are the budget.
+\end{itemize}
+
+\blk{The consequence}{Fetching 100 scattered rows to rerank them is a normal operation,
+not a table scan you apologise for. Every re-ranking and payload-fetch pattern in this
+talk depends on that.}
+
+\note{The single most important structural difference. Vector search is a random-access
+workload: the index gives you row ids, and then you need those rows.}
+
+% ---------------------------------------------------------------------------
+\slide{10}{Storage layout}{Adaptive structural encodings}
+
+Lance 2.1 picks a structural encoding per column based on the shape of the data, rather
+than applying one strategy everywhere.
+
+\blk{Mini-block}{}
+\begin{itemize}
+  \item For small values: scalars, short strings, fixed-width fields.
+  \item Many values are packed into one compressible block.
+  \item Optimises compression without giving up bounded random access.
+\end{itemize}
+
+\blk{Full-zip}{}
+\begin{itemize}
+  \item For large values: embeddings, long text, binary payloads.
+  \item Values stay individually addressable, not buried in a block.
+  \item Optimises random access, which is what vector workloads do.
+\end{itemize}
+
+\blk{Why two, and not one}{A single encoding forces a choice between scan throughput and
+point-lookup latency. A multimodal table has both kinds of column side by side --- a
+4-byte timestamp and a 4.6\,KB vector --- so the format decides per column instead of
+making you decide per table.}
+
+\note{If someone asks for the details, point at the Lance research paper on adaptive
+structural encodings.}
+
+% ---------------------------------------------------------------------------
+\slide{11}{Storage layout}{Vectors as first-class columns}
+
+\blk{Schema, as stored}{}
+\begin{quote}\begin{minipage}{\linewidth}\ttfamily\small
+text\_embedding \ \ \ fixed\_size\_list<float32>[1024]\\
+visual\_embedding \ fixed\_size\_list<float32>[1152]\\
+keyframe\_jpeg \ \ \ \ large\_binary \ \{"lance-encoding:blob": "true"\}\\
+clip\_bytes \ \ \ \ \ \ \ large\_binary \ \{"lance-encoding:blob": "true"\}
+\end{minipage}\end{quote}
+
+\blk{Fixed-size means contiguous}{}
+\begin{itemize}
+  \item The width is in the schema, so there is no per-row length prefix and no offset chase.
+  \item Decoding lands in an Arrow buffer that numpy and torch can wrap without a copy.
+  \item Scanning a vector column touches only that column --- the 4.6\,KB payload columns stay on disk.
+\end{itemize}
+
+\blk{Zero-copy in practice}{The expensive part of a query at this scale is rarely the
+distance arithmetic. It is deserialisation: turning stored bytes into something a model
+can use. Arrow-native decoding removes that step for the vector columns; blob encoding
+removes it for the payload columns by not reading them until you ask.}
+
+Rule of thumb: a column outside your projection should cost nothing.
+
+\note{The schema is the real video-lance schema --- 1024-d e5 text vectors, 1152-d SigLIP
+2 image vectors, and two blob columns in the same table.}
+
+% ---------------------------------------------------------------------------
+\slide{12}{Storage layout}{Blob columns: the payload lives in the table}
+
+\begin{itemize}
+  \item \textbf{1 Write.} Bytes go into the column. Lance stores them out of line and keeps a descriptor in the column itself.
+  \item \textbf{2 Scan.} A normal read returns descriptors, not bytes. Scans stay narrow no matter how big the payload is.
+  \item \textbf{3 Take.} Ask for the bytes explicitly, by row id, and only for the rows you are actually going to show.
+\end{itemize}
+
+\blk{Pitfall \#1 --- descriptors are not bytes}{The first thing every new team member
+hits: reading a blob column the ordinary way returns a descriptor struct, and the code
+downstream fails somewhere far away. Wrap it once, at the storage boundary, and never
+read those columns directly again.}
+
+\begin{quote}\begin{minipage}{\linewidth}\ttfamily\small
+\# one wrapper, used everywhere\\
+store.read\_segment\_blob(tables, segment\_id, "clip\_bytes")\\[4pt]
+\# \ -> resolve segment\_id to \_rowid\\
+\# \ -> dataset.take\_blobs(col, ids=[rowid])
+\end{minipage}\end{quote}
+
+\note{A real pitfall from video-lance: clips and keyframes are Blob V1 columns, and every
+read goes through one helper.}
+
+% ---------------------------------------------------------------------------
+\slide{13}{Storage layout}{Versioning is a storage feature, not a workflow}
+
+\begin{itemize}
+  \item \textbf{Every write is a version.} Appends, updates, deletes, and index builds each commit a new manifest. Readers keep reading the old one.
+  \item \textbf{Time travel is a read.} Open version 41 and query it. No restore, no snapshot job, no second copy of the data.
+  \item \textbf{Schema evolution is cheap.} Add a column of new-model embeddings alongside the old one; backfill; cut over; drop the old column.
+  \item \textbf{Reproducibility is free.} ``Which rows did that eval run see?'' is answerable, because the version it read still exists.
+\end{itemize}
+
+Caption: the migration pattern that matters --- a new embedding model is a new column,
+not a new database.
+
+\note{Teams re-embed far more often than they expect to, and the cost of re-embedding is
+what determines whether they ever upgrade.}
+
+% ---------------------------------------------------------------------------
+\slide{14}{Section divider}{02 --- The indexes}
+
+IVF-PQ and HNSW are not competitors. They are different budgets.
+
+% ---------------------------------------------------------------------------
+\slide{15}{Index tradeoffs}{IVF-PQ vs HNSW, honestly}
+
+\blk{IVF-PQ --- partition, then compress}{}
+\begin{itemize}
+  \item Memory: codes are bytes, not floats --- 64$\times$ smaller is routine.
+  \item Build: k-means over a sample, then encode. Scales with cores.
+  \item Recall: tuned with nprobes and a refine pass over true vectors.
+  \item Updates: new data lands in new fragments; reindex incrementally.
+  \item Weakness: needs rows to train. Small tables get nothing.
+\end{itemize}
+
+\blk{HNSW --- navigate a graph}{}
+\begin{itemize}
+  \item Memory: the graph wants residency. That is the cost story.
+  \item Build: slower, and harder to parallelise across a large corpus.
+  \item Recall: excellent at low latency, tuned with ef\_search.
+  \item Updates: incremental inserts work; deletes age the graph badly.
+  \item Weakness: at hundreds of millions, the graph is your infra bill.
+\end{itemize}
+
+Rule of thumb: below \textasciitilde10M vectors, pick whichever is easier to operate.
+Above \textasciitilde100M, the question is not recall --- it is how many bytes per vector
+you are willing to keep resident.
+
+\note{The hybrid forms --- IVF-HNSW-PQ and IVF-HNSW-SQ --- sit between the two: partition
+first, then use a graph inside each partition.}
+
+% ---------------------------------------------------------------------------
+\slide{16}{Index tradeoffs}{Bytes per vector is the real decision}
+
+Chart --- resident bytes for 100M $\times$ 1024-d vectors:
+
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Representation} & \textbf{Resident (GB)} \\
+\midrule
+float32 (flat)   & 409.6 \\
+SQ, 8-bit        & 102.4 \\
+PQ, 64 $\times$ 8-bit & 6.4 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\blk{What you trade}{}
+\begin{itemize}
+  \item SQ: \textasciitilde4$\times$ smaller, small recall cost, cheap to compute.
+  \item PQ: \textasciitilde64$\times$ smaller, real recall cost --- pay it back with a refine pass over the true vectors.
+  \item Refine only works if fetching the true vectors is cheap. See: random access.
+\end{itemize}
+
+Caption: arithmetic, not a benchmark --- quantised payload only, excluding centroids,
+graph edges, and row ids.
+
+\note{The last bullet is the punchline of the whole talk: aggressive quantisation is only
+viable if you can cheaply fetch the exact vectors for the top candidates, and that is a
+storage-format property, not an index property.}
+
+% ---------------------------------------------------------------------------
+\slide{17}{Index tradeoffs}{The four knobs that actually move the needle}
+
+\begin{itemize}
+  \item \texttt{num\_partitions} --- roughly sqrt(rows). Too few and every probe scans too much; too many and training gets thin.
+  \item \texttt{num\_sub\_vectors} --- must divide the dimension. More sub-vectors means better recall and a bigger index.
+  \item \texttt{nprobes} --- the latency dial you tune in production. Raise it until recall plateaus, then stop.
+  \item \texttt{refine\_factor} --- over-fetch by this multiple, then rescore against true vectors. The cheapest recall you can buy.
+\end{itemize}
+
+Tune in that order. Changing partitions or sub-vectors means a rebuild; nprobes and
+refine\_factor are per-query.
+
+\note{Fix a recall target first, then find the cheapest configuration that hits it. Teams
+routinely over-build indexes because they never measured the recall they needed.}
+
+% ---------------------------------------------------------------------------
+\slide{18}{Filtered search}{Predicate pushdown, and the prefilter question}
+
+\blk{Postfilter}{}
+\begin{itemize}
+  \item Take top-k from the index, then drop rows that fail the predicate.
+  \item Fast, and correct --- until the predicate is selective.
+  \item Classic symptom: a narrow filter returns two results instead of ten.
+\end{itemize}
+
+\blk{Prefilter}{}
+\begin{itemize}
+  \item Evaluate the predicate first, then search only the surviving rows.
+  \item Needs a scalar index to be cheap --- otherwise it is a scan.
+  \item Stable top-k regardless of how narrow the filter is. LanceDB's default.
+\end{itemize}
+
+\blk{Which index makes the predicate cheap}{}
+\begin{itemize}
+  \item \texttt{BTREE} --- high-cardinality columns: timestamps, ids, durations.
+  \item \texttt{BITMAP} --- low-cardinality columns: source, language, label.
+  \item \texttt{LABEL\_LIST} --- list columns queried with contains-any / contains-all.
+  \item \texttt{INVERTED} --- full-text search over the text column (BM25).
+\end{itemize}
+
+\note{Predicate pushdown is what makes prefiltering viable: the filter is evaluated in
+the scan, against a scalar index, before any distance is computed.}
+
+% ---------------------------------------------------------------------------
+\slide{19}{Section divider}{03 --- Benchmarks}
+
+Measure the thing your users wait for --- not the thing that is easy to time.
+
+% ---------------------------------------------------------------------------
+\slide{20}{Benchmarks}{How to measure so the number survives review}
+
+\begin{itemize}
+  \item \textbf{01 Report recall with latency.} A p50 without a recall@k next to it is not a result. Fix recall, then compare latency.
+  \item \textbf{02 Separate cold from warm.} Cold object-store reads and warm page-cache reads are different systems. Publish both.
+  \item \textbf{03 Use a real query distribution.} Random vectors from the index are the easiest queries there are. Replay production queries.
+  \item \textbf{04 Measure the filtered path.} Unfiltered ANN is the case you never ship. Benchmark at 1\%, 10\%, and 50\% selectivity.
+  \item \textbf{05 Include the payload fetch.} Users wait for the clip, not for the distance computation. Time the end-to-end request.
+\end{itemize}
+
+Caption: every one of these was learned by publishing a number that did not hold up.
+
+\note{This slide is the honest one. It sets up the results slide: the numbers there come
+from a specific machine and a specific corpus, and the method matters more than the digits.}
+
+% ---------------------------------------------------------------------------
+\slide{21}{Benchmarks}{The results table}
+
+Fill from your own run --- hardware, corpus, and model make these numbers yours, not
+portable.
+
+\begin{center}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Metric} & \textbf{IVF-PQ} & \textbf{IVF-SQ} & \textbf{HNSW-SQ} \\
+\midrule
+Index build time        & --- & --- & --- \\
+Index size on disk      & --- & --- & --- \\
+Resident memory         & --- & --- & --- \\
+recall@10 (unfiltered)  & --- & --- & --- \\
+p50 / p95 latency, warm & --- & --- & --- \\
+p50 / p95 latency, cold & --- & --- & --- \\
+p95 at 1\% selectivity  & --- & --- & --- \\
+End-to-end with payload & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Caption: same corpus, same query set, same box --- only the index configuration changes.
+
+\note{This table is intentionally empty. Run the sweep on the hardware you are
+presenting from and paste the numbers in --- a benchmark borrowed from someone else's
+cluster is the fastest way to lose a technical audience.}
+
+% ---------------------------------------------------------------------------
+\slide{22}{Section divider}{04 --- In production}
+
+A working pipeline, and the mistakes that shaped it.
+
+% ---------------------------------------------------------------------------
+\slide{23}{Case study}{video-lance: multimodal search over a video library}
+
+An open-source pipeline that indexes a directory of videos into a Lance store and
+searches it. Small enough to read in an afternoon; large enough to hit every pitfall in
+this talk.
+
+\begin{itemize}
+  \item \texttt{videos} --- one row per file: duration, fps, codec, size, full transcript, segmentation config.
+  \item \texttt{segments} --- one row per time window: text, 1024-d text vector, 1152-d visual vector, keyframe JPEG, MP4 clip.
+  \item \texttt{\_metadata} --- key / value: the embedding model identifiers this store was built with.
+\end{itemize}
+
+Two of those segment columns are blob-encoded: the search result and the video it plays
+are the same row.
+
+\note{Keep this short --- it exists to make the next three slides concrete. Segments are
+overlapping time windows with a transcript, a keyframe, and a clip.}
+
+% ---------------------------------------------------------------------------
+\slide{24}{Case study}{Ingest is eight stages, and every one can decline}
+
+Pipeline: 1 Probe (ffprobe) $\rightarrow$ 2 Transcribe (Whisper) $\rightarrow$ 3 Segment
+(windows) $\rightarrow$ 4 Clip (ffmpeg) $\rightarrow$ 5 Frame (keyframe) $\rightarrow$
+6 Text (e5 embed) $\rightarrow$ 7 Vision (SigLIP 2) $\rightarrow$ 8 Write (Lance).
+
+\begin{itemize}
+  \item \textbf{is\_ready() gates the chain.} The first stage that is not ready ends the run for that file. Idempotent re-ingest is a skip, not a special case.
+  \item \textbf{Failures are per-video.} One unreadable file reports a failed result; the batch keeps going.
+  \item \textbf{Nothing partial is written.} The write stage refuses unless every segment has a clip, a keyframe, and both embeddings.
+\end{itemize}
+
+\note{The stage protocol is three members: a name, is\_ready, and run. Everything else ---
+skipping, forcing, resuming --- falls out of is\_ready.}
+
+% ---------------------------------------------------------------------------
+\slide{25}{Case study}{Three retrieval paths over one table}
+
+\begin{itemize}
+  \item \texttt{text} --- e5 vector search fused with BM25 full-text over the transcript.
+  \item \texttt{visual} --- SigLIP 2 encodes the query, text or image, into the image space.
+  \item \texttt{multi} --- both rankings, fused with a weight you can move at query time.
+\end{itemize}
+
+\blk{Reciprocal-rank fusion}{\texttt{score(d) = SUM\_i w\_i / (k + rank\_i(d) + 1)}, with \texttt{k = 60}.}
+Rank-based, so it fuses scores that are not comparable --- cosine similarity and BM25 ---
+without calibrating either. Keep each source's raw contribution on the hit; you will want
+it when a result looks wrong.
+
+\blk{Pitfall \#2 --- score scales}{Raw RRF scores sit near 0.01--0.03. Next to a cosine
+score of 0.82, a perfect hit looks broken to anyone reading the UI. Normalise fused scores
+to a comparable range before display, and keep the raw values for debugging.}
+
+\note{The score-scale problem is a support-ticket generator. It is not a ranking bug ---
+the ordering is right --- but nobody believes a top result scored 0.028.}
+
+% ---------------------------------------------------------------------------
+\slide{26}{Production pitfalls}{Six that cost us real time}
+
+\begin{itemize}
+  \item \textbf{Silent model drift.} Same dimensions, different model, corrupted search. Persist the model identifiers in the dataset and refuse to write against a mismatch.
+  \item \textbf{The training floor.} Vector indexes need rows to train. Below the floor, skip the build and fall back to brute force --- do not fail the ingest.
+  \item \textbf{Status from state, not strings.} Decide ``index exists'' by listing indexes and counting rows, never by matching an exception message that changes between versions.
+  \item \textbf{Fragmentation.} Many small appends make many small fragments, and scans start paying for it. Compact on a schedule, not after someone complains.
+  \item \textbf{Unstable row identity.} Deriving an id from a file path means moving the file orphans every row. Content hashes cost more and hurt less.
+  \item \textbf{Data that does not line up.} Fast seeking snaps to the nearest keyframe, so the clip drifts from the transcript. Accurate seeking costs a re-encode and is worth it.
+\end{itemize}
+
+\note{Pick two or three to tell as stories depending on time. The model-drift one is the
+scariest: nothing errors, search just quietly gets worse.}
+
+% ---------------------------------------------------------------------------
+\slide{27}{Ingestion}{Patterns that hold up at volume}
+
+\begin{itemize}
+  \item \textbf{1 Batch for fragments, not for RAM.} Size writes so fragments land in a healthy range. Tiny commits are the most common self-inflicted wound.
+  \item \textbf{2 Write first, index once.} Build indexes after the batch, not per file. Indexing is idempotent --- let the pipeline call it every run.
+  \item \textbf{3 Make re-ingest a skip.} Store the config that produced each row so an unchanged file costs a lookup instead of a GPU hour.
+  \item \textbf{4 Keep failures local.} Per-item error handling, always. A batch that aborts on item 40,000 of 50,000 is a batch you run twice.
+  \item \textbf{5 Add columns, do not rewrite tables.} New model, new column, backfill, cut over. Versioning makes this a migration instead of an outage.
+\end{itemize}
+
+Caption: none of these are exotic. All of them were learned the expensive way.
+
+\note{If the audience takes one thing from this section: indexing should be an idempotent
+step the pipeline always calls, not a manual operation.}
+
+% ---------------------------------------------------------------------------
+\slide{28}{Takeaways}{Four things to leave with}
+
+\begin{itemize}
+  \item \textbf{1 Storage layout is a retrieval decision.} Quantised indexes, reranking, and payload fetches all rest on it.
+  \item \textbf{2 Pick an index by byte budget.} At this scale, resident bytes per vector decides more than recall curves do.
+  \item \textbf{3 Filter before you search.} Prefiltering with a scalar index is the difference between ten results and two.
+  \item \textbf{4 Version the data, not the pipeline.} A new column and a cutover, never a rebuild and an outage.
+\end{itemize}
+
+\note{Land these four, then move to questions. Do not add a fifth.}
+
+% ---------------------------------------------------------------------------
+\slide{29}{Closing}{Thank you}
+
+Questions --- especially the ones about the numbers.
+
+Justin Miller, Senior Software Engineer, LanceDB.
+
+\begin{itemize}
+  \item lance --- \texttt{github.com/lancedb/lance}
+  \item lancedb --- \texttt{github.com/lancedb/lancedb}
+  \item demo --- \texttt{github.com/justinrmiller/lance-video}
+\end{itemize}
+
+\note{Leave this up during Q\&A.}
 
 \end{document}
