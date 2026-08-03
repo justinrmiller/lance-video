@@ -2,9 +2,16 @@
 
 ## Hundreds of Millions of Multimodal Embeddings
 
-`lance-multimodal-embeddings.pptx` — 29 slides on storing and searching very large
-multimodal embedding corpora with the Lance columnar format, using this repo as the
-worked example. Every slide has speaker notes.
+29 slides on storing and searching very large multimodal embedding corpora with the
+Lance columnar format, using this repo as the worked example. Every slide has speaker
+notes.
+
+Two builds of the same deck:
+
+| File | Source | Build |
+|---|---|---|
+| `lance-multimodal-embeddings.pdf` | `lance-multimodal-embeddings.tex` (Beamer) | `pdflatex lance-multimodal-embeddings.tex` |
+| `lance-multimodal-embeddings.pptx` | `build_deck.js` (pptxgenjs) | `npm install pptxgenjs && node build_deck.js lance-multimodal-embeddings.pptx` |
 
 Structure:
 
@@ -23,12 +30,25 @@ Structure:
 - The two charts (slides 4 and 16) are **arithmetic, not benchmarks** — vector count ×
   dimensions × bytes — and are labelled as such on the slide.
 
-### Regenerating
+### Speaker notes
+
+The LaTeX build hides notes by default. To get interleaved note pages:
 
 ```bash
-npm install pptxgenjs
-node build_deck.js lance-multimodal-embeddings.pptx
+pdflatex -jobname deck-notes "\def\WITHNOTES{}\input{lance-multimodal-embeddings.tex}"
 ```
 
-`build_deck.js` is the whole deck: palette, layout helpers, and one block per slide.
-Edit the content arrays rather than the `.pptx` if you want to keep the two in sync.
+In the PowerPoint build the notes are already in the notes pane of each slide.
+
+### LaTeX dependencies
+
+`beamer`, `tcolorbox` (skins + raster), `pgfplots`, `helvet`, `array`, `etoolbox`,
+`xcolor` with the `table` option — i.e. `texlive-latex-recommended`,
+`texlive-latex-extra`, `texlive-pictures`, `texlive-fonts-recommended`.
+
+### Editing
+
+Each slide is one block in the source, in deck order, with the palette and the layout
+helpers (`\card`, `\rowcard`, `\chip`, `\motif`) at the top. Edit the source rather
+than the built file; the two builds are independent, so a content change needs making
+in both if you want them to stay in sync.
