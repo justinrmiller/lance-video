@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -39,7 +40,21 @@ class WhisperTranscriber:
         self.compute_type = compute_type
         self._model = model
 
-    def transcribe(self, path: Path, *, language: str | None = None) -> Transcript:
+    def transcribe(
+        self,
+        path: Path,
+        *,
+        language: str | None = None,
+        on_progress: Callable[[float, int], None] | None = None,
+    ) -> Transcript:
+        """Transcribe `path`, optionally reporting progress as it decodes.
+
+        faster-whisper returns a lazy generator: work happens as we iterate.
+        `on_progress` is called after each decoded whisper segment with
+        `(audio_position_seconds, words_so_far)`, which is the only honest
+        progress signal available here — the caller pairs it with the video's
+        known duration to show a bar.
+        """
         if not path.exists():
             raise FileNotFoundError(path)
 
@@ -58,6 +73,9 @@ class WhisperTranscriber:
                 words.append(
                     TranscriptWord(word=str(w.word), start=float(w.start), end=float(w.end))
                 )
+            if on_progress is not None:
+                position = float(getattr(seg, "end", None) or (words[-1].end if words else 0.0))
+                on_progress(position, len(words))
 
         detected_lang = getattr(info, "language", None) if info is not None else None
         return Transcript(words=words, language=detected_lang)

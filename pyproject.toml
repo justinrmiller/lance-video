@@ -21,6 +21,7 @@ dependencies = [
     "pylance>=8.0",
     "pyarrow>=24.0",
     "gradio>=6.19",
+    "rich>=15.0",
 ]
 
 [project.scripts]

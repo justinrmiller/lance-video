@@ -55,6 +55,41 @@ The embed stages assert the returned vector count matches the segment count, and
 `WriteStage.is_ready` only fires once every segment has a clip, a keyframe, and
 both embeddings — so a partial context never gets written.
 
+## Progress reporting
+
+Ingest is minutes of silence per video unless it says what it's doing, so the
+pipeline emits `ProgressEvent`s (`progress.py`) through an optional
+`on_progress` callback threaded from `process_directory` → `process_video` →
+`PipelineContext`. A `None` callback makes every emit a no-op, so nothing in the
+pipeline branches on whether someone is watching.
+
+```
+batch_start
+  video_start          per video
+    stage_start        per stage, with stage_index / stage_total
+    stage_progress     only from stages that can count (see below)
+    stage_end          carries the stage's note and wall-clock elapsed_s
+  video_end            ok / skip reason / error, plus segments written
+index_start / index_end
+batch_end
+```
+
+Stage timings are measured in `process_video`, not inside the stages, so a stage
+never has to know it's being observed. Sub-stage progress is reported by the
+stages that can meaningfully count:
+
+| Stage | Reports | Unit |
+|---|---|---|
+| `TranscribeStage` | audio position vs. the probed duration (whisper decodes lazily, so each decoded segment is a tick) | `s of audio` |
+| `ClipStage`, `FrameStage` | segments completed | `segments` |
+| `EmbedTextStage`, `EmbedVisionStage` | start/finish only — one batched encode call has no interior | `segments` |
+
+`STAGE_LABELS` maps stage names to the human phase names both front ends show
+("transcribe" → "transcribing audio"). Rendering lives with the front ends:
+`console_progress.ConsoleProgress` for the CLI (live rich bars on a TTY, plain
+lines otherwise) and `ui_app.run_ingest_streaming` for Gradio. See
+[cli-and-ui.md](cli-and-ui.md).
+
 ## Idempotency
 
 `ProbeStage` computes `video_id_for_path` and looks for an existing `videos`

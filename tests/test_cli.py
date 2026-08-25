@@ -80,6 +80,47 @@ def test_ingest_end_to_end_with_injected_fakes(
     assert db_path.exists()
 
 
+def test_ingest_reports_each_phase(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ingest is a long silent wait unless it says which phase it's in; the
+    Typer runner isn't a TTY, so this exercises the plain (no bars) renderer."""
+    from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
+
+    monkeypatch.setattr(cli_mod, "get_transcriber", lambda *a, **kw: fake_transcriber())
+    monkeypatch.setattr(cli_mod, "get_text_embedder", lambda *a, **kw: fake_text_embedder())
+    monkeypatch.setattr(cli_mod, "get_vision_embedder", lambda *a, **kw: fake_vision_embedder())
+
+    root = tmp_path / "src"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "vid.mp4")
+
+    result = runner.invoke(
+        app,
+        [
+            "ingest",
+            str(root),
+            "--segment-seconds",
+            "2",
+            "--no-merge-short-tail",
+            "--db-path",
+            str(tmp_path / "db"),
+            "--frame-max-long-edge",
+            "128",
+            "--frame-jpeg-quality",
+            "60",
+            "--no-progress",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+    assert "loading transcriber" in result.stdout
+    assert "[1/1] vid.mp4" in result.stdout
+    for phase in ("probing metadata", "transcribing audio", "writing to LanceDB"):
+        assert phase in result.stdout, phase
+    assert "building search indexes" in result.stdout
+    assert "succeeded=1" in result.stdout
+
+
 # ---- search / info / reindex ------------------------------------------------
 
 

@@ -446,6 +446,72 @@ def test_run_ingest_streaming_processes_each_video(
     assert "fts_text=" in last_log
 
 
+def test_run_ingest_streaming_streams_each_phase(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path
+) -> None:
+    """The Ingest tab's log should name the phase in flight, not just print one
+    line per finished video — that opacity is what the progress plumbing fixes."""
+    root = tmp_path / "ingest"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "a.mp4")
+
+    logs = [
+        log
+        for _prog, log in run_ingest_streaming(
+            fresh_ctx,
+            root,
+            segment_seconds=2.0,
+            merge_short_tail=False,
+            frame_max_long_edge=128,
+            frame_jpeg_quality=60,
+        )
+    ]
+    joined = "\n".join(logs)
+    # Every phase is named as it completes …
+    for phase in (
+        "probing metadata",
+        "transcribing audio",
+        "computing segments",
+        "extracting clips",
+        "extracting keyframes",
+        "embedding transcript",
+        "embedding keyframes",
+        "writing to LanceDB",
+    ):
+        assert phase in joined, phase
+    # … the running phase is shown while it works …
+    assert "▶" in joined
+    # … and the final log keeps the per-phase record plus the summary.
+    assert "[1/1] a.mp4" in logs[-1]
+    assert "building search indexes" in logs[-1]
+    assert "succeeded=1" in logs[-1]
+
+
+def test_run_ingest_streaming_progress_is_monotonic(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path
+) -> None:
+    root = tmp_path / "ingest"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "a.mp4")
+    shutil.copy(fixture_video, root / "b.mp4")
+
+    values = [
+        prog
+        for prog, _log in run_ingest_streaming(
+            fresh_ctx,
+            root,
+            segment_seconds=2.0,
+            merge_short_tail=False,
+            frame_max_long_edge=128,
+            frame_jpeg_quality=60,
+        )
+    ]
+    assert values == sorted(values)
+    assert values[0] == 0.0 and values[-1] == 1.0
+    # Intra-video progress, not just 0 → 0.5 → 1.0 at video boundaries.
+    assert len({round(v, 3) for v in values}) > 3
+
+
 def test_run_ingest_streaming_no_match(fresh_ctx: AppContext, tmp_path: Path) -> None:
     empty = tmp_path / "nothing"
     empty.mkdir()

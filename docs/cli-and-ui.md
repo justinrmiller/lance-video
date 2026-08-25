@@ -35,9 +35,41 @@ uv run video-lance ingest ./videos --segment-seconds 30 --db-path ./video-lance.
 | `--exclude` | (none) | Comma-separated exclude globs. |
 | `--force` | off | Re-ingest even if already indexed; also allows switching embedding models. |
 | `--dry-run` | off | Walk + list matched files; no probe/write. |
+| `--progress / --no-progress` | on | Live per-phase bars; `--no-progress` forces the plain log. |
 
 Exit codes: `1` if nothing matched, `2` if any video failed (or on an embedding
 model mismatch).
+
+#### What ingest prints
+
+Model loading is announced (and timed) before any video is touched — on a cold
+Hugging Face cache that phase alone can run for minutes. Then each video prints
+one line per completed pipeline phase:
+
+```
+loading transcriber small.en …
+✓ loaded transcriber small.en 3.1s
+
+[1/2] keynote.mp4
+  ✓ 1/8 probing metadata          0.1s  42m18s · 1920x1080 · h264
+  ✓ 2/8 transcribing audio     4m02.0s  9184 words · lang=en
+  ✓ 3/8 computing segments        0.0s  85 segments
+  ✓ 4/8 extracting clips         38.2s  85 clips
+  ✓ 5/8 extracting keyframes     11.4s  85 keyframes
+  ✓ 6/8 embedding transcript      6.8s  85 vectors
+  ✓ 7/8 embedding keyframes      22.1s  85 vectors
+  ✓ 8/8 writing to LanceDB        0.9s  wrote 85 segments
+  done — 85 segments in 5m21s
+```
+
+On a TTY, two rich progress bars are pinned below that log: overall videos, and
+the phase in flight — with a real bar for the phases that can count
+(transcription counts audio seconds; clip and keyframe extraction count
+segments). The bars are dropped automatically when stdout isn't a terminal (CI,
+pipes, `tee`), leaving just the lines above; `--no-progress` forces that mode.
+Rendering lives in `console_progress.ConsoleProgress`, which consumes the
+pipeline's `ProgressEvent` stream — see
+[pipeline.md](pipeline.md#progress-reporting).
 
 ### `search`
 
@@ -112,10 +144,20 @@ and unit-tested without Gradio (`tests/test_ui_app.py`).
 ### Ingest tab
 Runs the full pipeline from the browser. Point at a directory, set include /
 exclude globs, **Discover** to preview matches, tune the segmentation / frame
-sliders, then **Run ingest** — a streaming generator yields `(progress, log)`
-after each video. **Cancel** terminates the generator between videos (the
-in-flight video finishes first). Embedders + transcriber load lazily on first
-run, so the Search tab never pays the Whisper load cost.
+sliders, then **Run ingest** — a streaming generator yields `(progress, log)` as
+the run advances.
+
+The log mirrors the CLI: a `[i/n] name.mp4` header per video, a `✓` line per
+completed phase (with its timing and note), and a `▶` line for the phase
+currently running, updated with its own sub-progress. To get that while
+`process_video` blocks, `_iter_video_progress` runs each video on a daemon
+worker thread and drains a queue of `ProgressEvent`s between yields; the
+progress slider advances within a video, not just at video boundaries. Update
+rate is throttled to ~5/s so the log stays readable.
+
+**Cancel** terminates the generator between yields (the in-flight video finishes
+on its worker thread). Embedders + transcriber load lazily on first run, so the
+Search tab never pays the Whisper load cost.
 
 ### Database tab
 Stats markdown (counts, embedding models, indexes); a videos dataframe (click a

@@ -341,3 +341,173 @@ def test_search_text_after_ingest_uses_fts_leg(ingest_root: Path, tmp_path: Path
     # the vector leg legitimately won't have an `fts` component; what
     # matters is that the FTS query *ran*.)
     assert any("fts" in h.components for h in hits)
+
+
+# ---- progress events --------------------------------------------------------
+
+
+def test_process_video_emits_every_phase_in_order(tmp_path: Path, fixture_video: Path) -> None:
+    """The event stream is what the CLI and UI render, so pin its shape: a
+    `video_start`, a matched `stage_start`/`stage_end` pair per stage in
+    pipeline order, and a final `video_end` carrying the segment count."""
+    from video_lance.progress import ProgressEvent
+
+    cfg = _build_config(tmp_path, segment_seconds=2.0)
+    db = store.connect(cfg.db_path)
+    tables = store.ensure_tables(db)
+
+    events: list[ProgressEvent] = []
+    result = process_video(
+        fixture_video,
+        fixture_video.parent,
+        cfg,
+        tables,
+        transcriber=fake_transcriber(),
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+        on_progress=events.append,
+        video_index=2,
+        video_total=7,
+    )
+    assert result.ok
+
+    assert events[0].kind == "video_start"
+    assert events[0].video_index == 2 and events[0].video_total == 7
+    assert [e.stage for e in events if e.kind == "stage_start"] == [
+        "probe",
+        "transcribe",
+        "segment",
+        "clip",
+        "frame",
+        "embed_text",
+        "embed_vision",
+        "write",
+    ]
+    assert [e.stage for e in events if e.kind == "stage_end"] == [
+        e.stage for e in events if e.kind == "stage_start"
+    ]
+    # Stage indexes are 0-based positions in an 8-stage chain.
+    assert {e.stage_total for e in events if e.stage is not None} == {8}
+
+    last = events[-1]
+    assert last.kind == "video_end"
+    assert last.ok and last.done == 5 and last.elapsed_s > 0
+    assert result.elapsed_s > 0
+
+
+def test_process_video_reports_sub_progress_for_slow_stages(
+    tmp_path: Path, fixture_video: Path
+) -> None:
+    """Clip/frame extraction is per-segment and slow; the bar depends on those
+    stages counting up to the segment total."""
+    from video_lance.progress import ProgressEvent
+
+    cfg = _build_config(tmp_path, segment_seconds=2.0)
+    db = store.connect(cfg.db_path)
+    tables = store.ensure_tables(db)
+
+    events: list[ProgressEvent] = []
+    process_video(
+        fixture_video,
+        fixture_video.parent,
+        cfg,
+        tables,
+        transcriber=fake_transcriber(),
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+        on_progress=events.append,
+    )
+
+    for stage in ("clip", "frame"):
+        ticks = [e for e in events if e.kind == "stage_progress" and e.stage == stage]
+        assert [e.done for e in ticks] == [0, 1, 2, 3, 4, 5]
+        assert all(e.total == 5 and e.unit == "segments" for e in ticks)
+
+    # Transcription reports against the probed duration, in audio seconds.
+    audio = [e for e in events if e.kind == "stage_progress" and e.stage == "transcribe"]
+    assert audio and all(e.unit == "s of audio" for e in audio)
+    assert audio[-1].total == pytest.approx(10.0, abs=0.1)
+
+
+def test_stage_end_notes_describe_what_happened(tmp_path: Path, fixture_video: Path) -> None:
+    from video_lance.progress import ProgressEvent
+
+    cfg = _build_config(tmp_path, segment_seconds=2.0)
+    db = store.connect(cfg.db_path)
+    tables = store.ensure_tables(db)
+
+    events: list[ProgressEvent] = []
+    process_video(
+        fixture_video,
+        fixture_video.parent,
+        cfg,
+        tables,
+        transcriber=fake_transcriber(),
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+        on_progress=events.append,
+    )
+    notes = {e.stage: e.note for e in events if e.kind == "stage_end"}
+    assert "320x240" in (notes["probe"] or "")
+    assert "5 words" in (notes["transcribe"] or "")
+    assert notes["segment"] == "5 segments"
+    assert notes["write"] == "wrote 5 segments"
+
+
+def test_skipped_video_emits_video_end_with_reason(tmp_path: Path, fixture_video: Path) -> None:
+    from video_lance.progress import ProgressEvent
+
+    cfg = _build_config(tmp_path, segment_seconds=2.0)
+    db = store.connect(cfg.db_path)
+    tables = store.ensure_tables(db)
+    kwargs = dict(
+        transcriber=fake_transcriber(),
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+    )
+    process_video(fixture_video, fixture_video.parent, cfg, tables, **kwargs)
+
+    events: list[ProgressEvent] = []
+    result = process_video(
+        fixture_video, fixture_video.parent, cfg, tables, on_progress=events.append, **kwargs
+    )
+    assert result.skipped
+    # Only probe runs; the rest of the chain is short-circuited.
+    assert [e.stage for e in events if e.kind == "stage_end"] == ["probe"]
+    assert events[-1].kind == "video_end"
+    assert events[-1].note == "already indexed"
+
+
+def test_process_directory_brackets_the_batch_and_index_build(
+    ingest_root: Path, tmp_path: Path
+) -> None:
+    from video_lance.progress import ProgressEvent
+
+    cfg = _build_config(tmp_path, segment_seconds=2.0)
+    db = store.connect(cfg.db_path)
+    tables = store.ensure_tables(db)
+
+    events: list[ProgressEvent] = []
+    batch = process_directory(
+        ingest_root,
+        cfg,
+        tables,
+        transcriber=fake_transcriber(),
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+        on_progress=events.append,
+    )
+
+    kinds = [e.kind for e in events]
+    assert kinds[0] == "batch_start"
+    assert kinds[-1] == "batch_end"
+    assert kinds.count("video_start") == len(batch.discovered) == 2
+    # Index building sits between the last video and the batch end.
+    assert kinds.index("index_start") > _last_index(kinds, "video_end")
+    index_end = events[kinds.index("index_end")]
+    assert "fts_text=" in (index_end.note or "")
+    assert events[-1].done == batch.written
+
+
+def _last_index(items: list[str], value: str) -> int:
+    return len(items) - 1 - items[::-1].index(value)

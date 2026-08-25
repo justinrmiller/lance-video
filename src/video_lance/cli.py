@@ -11,6 +11,7 @@ from video_lance.config import (
     FrameSamplingConfig,
     SegmentationConfig,
 )
+from video_lance.console_progress import ConsoleProgress
 from video_lance.embed_text import DEFAULT_TEXT_MODEL, get_text_embedder
 from video_lance.embed_vision import DEFAULT_VISION_MODEL, get_vision_embedder
 from video_lance.transcribe import get_transcriber
@@ -64,6 +65,11 @@ def ingest(
     exclude: str = typer.Option("", "--exclude"),
     force: bool = typer.Option(False, "--force", help="Re-ingest even if already indexed."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Walk + probe + list files; no writes."),
+    progress: bool = typer.Option(
+        True,
+        "--progress/--no-progress",
+        help="Live per-phase progress bars (auto-disabled when stdout isn't a TTY).",
+    ),
 ) -> None:
     """Index a directory (or a single video) into the LanceDB store."""
     cfg = Config(
@@ -114,23 +120,34 @@ def ingest(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 
-    typer.echo("loading transcriber model")
-    transcriber = get_transcriber(cfg.whisper_model, device=cfg.device)
-    typer.echo("loading text embedding model")
-    text_embedder = get_text_embedder(cfg.text_embed_model, device=cfg.device)
-    typer.echo("loading vision embedding model")
-    vision_embedder = get_vision_embedder(cfg.vision_embed_model, device=cfg.device)
+    # `ConsoleProgress` renders every phase of the run: model loading first
+    # (which can be minutes on a cold HF cache), then per-video stages.
+    # live=None means 'auto-detect a TTY'; --no-progress forces the plain log.
+    with ConsoleProgress(live=None if progress else False) as reporter:
+        reporter.model_start("transcriber", cfg.whisper_model)
+        transcriber = get_transcriber(cfg.whisper_model, device=cfg.device)
+        reporter.model_done("transcriber", cfg.whisper_model)
 
-    batch = pipeline.process_directory(
-        path,
-        cfg,
-        tables,
-        transcriber=transcriber,
-        text_embedder=text_embedder,
-        vision_embedder=vision_embedder,
-        force=force,
-    )
+        reporter.model_start("text embedder", cfg.text_embed_model)
+        text_embedder = get_text_embedder(cfg.text_embed_model, device=cfg.device)
+        reporter.model_done("text embedder", cfg.text_embed_model)
 
+        reporter.model_start("vision embedder", cfg.vision_embed_model)
+        vision_embedder = get_vision_embedder(cfg.vision_embed_model, device=cfg.device)
+        reporter.model_done("vision embedder", cfg.vision_embed_model)
+
+        batch = pipeline.process_directory(
+            path,
+            cfg,
+            tables,
+            transcriber=transcriber,
+            text_embedder=text_embedder,
+            vision_embedder=vision_embedder,
+            force=force,
+            on_progress=reporter,
+        )
+
+    typer.echo("")
     for r in batch.results:
         if r.ok and not r.skipped:
             typer.echo(f"  ok      {r.path}  ({r.segments_written} segments)")

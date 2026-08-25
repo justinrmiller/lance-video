@@ -13,6 +13,7 @@ from video_lance.config import Config
 from video_lance.embed_text import E5Embedder
 from video_lance.embed_vision import SigLIPEmbedder
 from video_lance.models import Transcript, VideoMeta
+from video_lance.progress import ProgressCallback, ProgressEvent, emit, format_duration
 from video_lance.segmenter import compute_segments
 from video_lance.store import (
     SegmentRow,
@@ -51,6 +52,11 @@ class PipelineContext:
     A fresh context is built for each video processed; stages mutate it in
     place. The UI is expected to support running one stage at a time against
     a partially-populated context, hence `is_ready` on each stage.
+
+    `on_progress` (plus `video_index` / `video_total`, which only exist so the
+    events can say "video 2 of 7") is how a stage reports sub-progress while it
+    runs. It is optional everywhere — a `None` callback makes every `report`
+    call a no-op, so pipeline code never branches on whether anyone is watching.
     """
 
     path: Path
@@ -62,11 +68,47 @@ class PipelineContext:
     vision_embedder: SigLIPEmbedder
     force: bool = False
 
+    on_progress: ProgressCallback | None = None
+    video_index: int = 0
+    video_total: int = 1
+    # Set by `pipeline.process_video` before each stage runs, so a stage's own
+    # progress events can say which phase of how many they belong to without
+    # every stage having to know its position in the chain.
+    stage_index: int = 0
+    stage_total: int = 0
+
     meta: VideoMeta | None = None
     transcript: Transcript | None = None
     segments: list[WorkingSegment] = field(default_factory=list)
     skipped: bool = False
     skip_reason: str | None = None
+
+    def report(
+        self,
+        stage: str,
+        done: float,
+        total: float,
+        *,
+        unit: str = "",
+        note: str | None = None,
+    ) -> None:
+        """Emit a `stage_progress` event for work inside a stage."""
+        emit(
+            self.on_progress,
+            ProgressEvent(
+                kind="stage_progress",
+                video=self.path,
+                video_index=self.video_index,
+                video_total=self.video_total,
+                stage=stage,
+                stage_index=self.stage_index,
+                stage_total=self.stage_total,
+                done=done,
+                total=total,
+                unit=unit,
+                note=note,
+            ),
+        )
 
 
 @dataclass
@@ -94,17 +136,21 @@ class ProbeStage:
 
     def run(self, ctx: PipelineContext) -> StageResult:
         ctx.meta = probe.get_meta(ctx.path)
+        meta_note = (
+            f"{format_duration(ctx.meta.duration_s)} · "
+            f"{ctx.meta.width}x{ctx.meta.height} · {ctx.meta.codec}"
+        )
 
         # Idempotency check: if a row for this video already exists
         # and was built with the same segment knobs, skip everything downstream
         # unless --force.
         if ctx.force:
-            return StageResult(ok=True)
+            return StageResult(ok=True, note=meta_note)
 
         vid = video_id_for_path(ctx.path)
         existing = get_video(ctx.tables, vid)
         if existing is None:
-            return StageResult(ok=True)
+            return StageResult(ok=True, note=meta_note)
 
         same_segment = (
             abs(float(existing["segment_seconds"]) - ctx.cfg.segmentation.segment_seconds) < 1e-6
@@ -116,7 +162,7 @@ class ProbeStage:
             ctx.skipped = True
             ctx.skip_reason = "already indexed"
             return StageResult(ok=True, skipped=True, note="already indexed")
-        return StageResult(ok=True, note="re-segmenting (config changed)")
+        return StageResult(ok=True, note=f"{meta_note} · re-segmenting (config changed)")
 
 
 class TranscribeStage:
@@ -126,8 +172,25 @@ class TranscribeStage:
         return ctx.meta is not None and not ctx.skipped
 
     def run(self, ctx: PipelineContext) -> StageResult:
-        ctx.transcript = ctx.transcriber.transcribe(ctx.path)
-        return StageResult(ok=True)
+        # Whisper decodes lazily, so this is where a long ingest spends most of
+        # its time; report the audio position against the probed duration so the
+        # phase has a real bar rather than an indeterminate spinner.
+        duration = ctx.meta.duration_s if ctx.meta is not None else 0.0
+
+        def _tick(position_s: float, words: int) -> None:
+            ctx.report(
+                self.name,
+                min(position_s, duration) if duration else position_s,
+                duration,
+                unit="s of audio",
+                note=f"{words} words",
+            )
+
+        ctx.report(self.name, 0.0, duration, unit="s of audio")
+        ctx.transcript = ctx.transcriber.transcribe(ctx.path, on_progress=_tick)
+        n_words = len(ctx.transcript.words)
+        lang = ctx.transcript.language or "?"
+        return StageResult(ok=True, note=f"{n_words} words · lang={lang}")
 
 
 class SegmentStage:
@@ -169,12 +232,15 @@ class ClipStage:
         return bool(ctx.segments) and not ctx.skipped
 
     def run(self, ctx: PipelineContext) -> StageResult:
-        for s in ctx.segments:
+        total = len(ctx.segments)
+        ctx.report(self.name, 0, total, unit="segments")
+        for i, s in enumerate(ctx.segments):
             # precise=True so the stored clip starts exactly at s.start_s and
             # aligns with the transcript text mapped to the same window (stream
             # copy would snap the start to the nearest preceding keyframe).
             s.clip_bytes = clipper.extract_clip_bytes(ctx.path, s.start_s, s.end_s, precise=True)
-        return StageResult(ok=True)
+            ctx.report(self.name, i + 1, total, unit="segments")
+        return StageResult(ok=True, note=f"{total} clips")
 
 
 class FrameStage:
@@ -184,11 +250,14 @@ class FrameStage:
         return bool(ctx.segments) and not ctx.skipped
 
     def run(self, ctx: PipelineContext) -> StageResult:
-        for s in ctx.segments:
+        total = len(ctx.segments)
+        ctx.report(self.name, 0, total, unit="segments")
+        for i, s in enumerate(ctx.segments):
             jpeg, image = frames.extract_keyframe(ctx.path, s.keyframe_t_s, ctx.cfg.frames)
             s.keyframe_jpeg = jpeg
             s.frame_image = image
-        return StageResult(ok=True)
+            ctx.report(self.name, i + 1, total, unit="segments")
+        return StageResult(ok=True, note=f"{total} keyframes")
 
 
 class EmbedTextStage:
@@ -199,6 +268,9 @@ class EmbedTextStage:
 
     def run(self, ctx: PipelineContext) -> StageResult:
         texts = [s.text for s in ctx.segments]
+        # One batched encode call — no intermediate progress to report, so the
+        # front end shows this phase as running until it returns.
+        ctx.report(self.name, 0, len(texts), unit="segments")
         vecs = ctx.text_embedder.encode_passages(texts)
         if vecs.shape[0] != len(ctx.segments):
             raise RuntimeError(
@@ -206,7 +278,8 @@ class EmbedTextStage:
             )
         for s, v in zip(ctx.segments, vecs, strict=True):
             s.text_embedding = np.asarray(v, dtype=np.float32)
-        return StageResult(ok=True)
+        ctx.report(self.name, len(texts), len(texts), unit="segments")
+        return StageResult(ok=True, note=f"{len(texts)} vectors")
 
 
 class EmbedVisionStage:
@@ -223,6 +296,7 @@ class EmbedVisionStage:
         images: list[Image.Image | bytes] = [
             s.frame_image for s in ctx.segments if s.frame_image is not None
         ]
+        ctx.report(self.name, 0, len(images), unit="segments")
         vecs = ctx.vision_embedder.encode_images(images)
         if vecs.shape[0] != len(ctx.segments):
             raise RuntimeError(
@@ -230,7 +304,8 @@ class EmbedVisionStage:
             )
         for s, v in zip(ctx.segments, vecs, strict=True):
             s.visual_embedding = np.asarray(v, dtype=np.float32)
-        return StageResult(ok=True)
+        ctx.report(self.name, len(images), len(images), unit="segments")
+        return StageResult(ok=True, note=f"{len(images)} vectors")
 
 
 class WriteStage:

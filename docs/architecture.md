@@ -42,6 +42,7 @@ gradient from pure/leaf modules up to the orchestration and front ends.
 | Leaf helpers (pure / thin I/O) | `device.py` | `autodetect_device` / `resolve_device` (`auto`→`cuda`/`mps`/`cpu`). |
 | | `discovery.py` | Recursive dir walk with include/exclude globs. |
 | | `segmenter.py` | `compute_segments` — pure, no I/O; windowing + sentence snapping. |
+| | `progress.py` | `ProgressEvent` / `ProgressCallback`, stage labels, duration & detail formatting. |
 | ffmpeg wrappers | `probe.py` | `ffprobe` → `VideoMeta`. |
 | | `clipper.py` | `ffmpeg` clip extraction → MP4 bytes (frame-accurate seek). |
 | | `frames.py` | `ffmpeg` single-frame extraction → `(jpeg_bytes, PIL.Image)` (accurate seek). |
@@ -54,6 +55,7 @@ gradient from pure/leaf modules up to the orchestration and front ends.
 | Retrieval | `search.py` | `search_text` / `search_visual` / `search_multi`, RRF, `ensure_indexes`, `db_info`. |
 | Front ends | `cli.py` | Typer app: `ingest` / `search` / `info` / `reindex` / `ui`. |
 | | `ui_app.py` | Gradio Blocks app + testable `run_search` / `play_clip`. |
+| | `console_progress.py` | Renders ingest `ProgressEvent`s: rich bars on a TTY, plain lines otherwise. |
 
 ## Data model
 

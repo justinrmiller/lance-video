@@ -19,7 +19,10 @@ from the CLI and from the module's `__main__` entrypoint.
 from __future__ import annotations
 
 import logging
+import queue
 import tempfile
+import threading
+import time
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -48,6 +51,7 @@ from video_lance.embed_vision import (
     SigLIPEmbedder,
     get_vision_embedder,
 )
+from video_lance.progress import ProgressEvent, format_duration, format_stage_detail
 from video_lance.transcribe import WhisperTranscriber, get_transcriber
 
 logger = logging.getLogger(__name__)
@@ -516,10 +520,15 @@ def run_ingest_streaming(
     n_skip = 0
     n_fail = 0
     n_segments = 0
+    total = len(paths)
     yield 0.0, "\n".join(log)
 
     for i, path in enumerate(paths):
-        result = pipeline.process_video(
+        log.append(f"\n[{i + 1}/{total}] {path.name}")
+        yield i / total, "\n".join(log)
+        last_yield = 0.0
+
+        for item in _iter_video_progress(
             path,
             root,
             cfg,
@@ -528,20 +537,53 @@ def run_ingest_streaming(
             text_embedder=ctx.text_embedder,
             vision_embedder=ctx.vision_embedder,
             force=force,
-        )
+            video_index=i,
+            video_total=total,
+        ):
+            if isinstance(item, pipeline.ProcessResult):
+                result = item
+                break
+            if item.kind == "stage_end":
+                note = f"  {item.note}" if item.note else ""
+                log.append(
+                    f"  ✓ {item.stage_index + 1}/{item.stage_total} {item.stage_label}"
+                    f"  {format_duration(item.elapsed_s)}{note}"
+                )
+                yield _batch_fraction(i, total, item), "\n".join(log)
+                last_yield = time.monotonic()
+            elif item.kind in {"stage_start", "stage_progress"}:
+                # Throttled: a per-segment event stream would re-render the
+                # Gradio log faster than anyone can read it.
+                now = time.monotonic()
+                if item.kind == "stage_progress" and now - last_yield < 0.2:
+                    continue
+                last_yield = now
+                detail = format_stage_detail(item)
+                running = (
+                    f"  ▶ {item.stage_index + 1}/{item.stage_total} {item.stage_label}"
+                    f"{'  ' + detail if detail else ''}"
+                )
+                yield _batch_fraction(i, total, item), "\n".join([*log, running])
+        else:  # pragma: no cover - the generator always ends with a result
+            continue
+
         if result.ok and not result.skipped:
             n_ok += 1
             n_segments += result.segments_written
-            log.append(f"  ok      {path.name}  ({result.segments_written} segments)")
+            log.append(
+                f"  ok — {result.segments_written} segments in {format_duration(result.elapsed_s)}"
+            )
         elif result.skipped:
             n_skip += 1
-            log.append(f"  skip    {path.name}  ({result.skip_reason or 'already indexed'})")
+            log.append(f"  skip — {result.skip_reason or 'already indexed'}")
         else:
             n_fail += 1
-            log.append(f"  FAILED  {path.name}  {result.error}")
-        yield (i + 1) / len(paths), "\n".join(log)
+            log.append(f"  FAILED — {result.error}")
+        yield (i + 1) / total, "\n".join(log)
 
     if n_ok > 0:
+        log.append("\nbuilding search indexes …")
+        yield 1.0, "\n".join(log)
         idx_status = search_mod.ensure_indexes(ctx.tables, replace=False)
         log.append(
             f"  indexes: fts_text={idx_status.fts_text} "
@@ -552,6 +594,80 @@ def run_ingest_streaming(
         f"done — succeeded={n_ok} skipped={n_skip} failed={n_fail} segments_written={n_segments}"
     )
     yield 1.0, "\n".join(log)
+
+
+def _batch_fraction(video_index: int, video_total: int, event: ProgressEvent) -> float:
+    """Overall completion: finished videos, plus how far this video's chain got."""
+    if video_total <= 0:
+        return 1.0
+    within = 0.0
+    if event.stage_total:
+        # A `stage_end` means that phase is fully done — counting it by its
+        # (partial) sub-progress instead would walk the bar backwards.
+        stage_frac = 1.0 if event.kind == "stage_end" else (event.fraction or 0.0)
+        within = (event.stage_index + stage_frac) / event.stage_total
+    return min(1.0, (video_index + within) / video_total)
+
+
+def _iter_video_progress(
+    path: Path,
+    root: Path,
+    cfg: Config,
+    tables: store.StoreTables,
+    *,
+    transcriber: WhisperTranscriber,
+    text_embedder: E5Embedder,
+    vision_embedder: SigLIPEmbedder,
+    force: bool,
+    video_index: int,
+    video_total: int,
+) -> Iterator[ProgressEvent | pipeline.ProcessResult]:
+    """Yield each `ProgressEvent` for one video, then its `ProcessResult`.
+
+    `process_video` is blocking and pushes progress through a callback, while
+    Gradio streams by yielding — so the work runs on a daemon worker thread and
+    this generator drains a queue between yields. Daemon, because Gradio's
+    Cancel button kills the *generator*, not the thread; a cancelled ingest
+    shouldn't keep the server alive at shutdown.
+    """
+    events: queue.Queue[ProgressEvent] = queue.Queue()
+    holder: list[pipeline.ProcessResult] = []
+
+    def _work() -> None:
+        holder.append(
+            pipeline.process_video(
+                path,
+                root,
+                cfg,
+                tables,
+                transcriber=transcriber,
+                text_embedder=text_embedder,
+                vision_embedder=vision_embedder,
+                force=force,
+                on_progress=events.put,
+                video_index=video_index,
+                video_total=video_total,
+            )
+        )
+
+    worker = threading.Thread(target=_work, name=f"ingest-{path.name}", daemon=True)
+    worker.start()
+    while True:
+        try:
+            yield events.get(timeout=0.1)
+        except queue.Empty:
+            if not worker.is_alive():
+                break
+    worker.join()
+    while not events.empty():  # drain anything queued as the worker finished
+        yield events.get_nowait()
+    yield (
+        holder[0]
+        if holder
+        else pipeline.ProcessResult(
+            path=path, ok=False, skipped=False, segments_written=0, error="worker died"
+        )
+    )
 
 
 # -- Gradio app (lazy import) -------------------------------------------------

@@ -17,7 +17,7 @@ Deep-dive docs live in [`docs/`](docs/README.md): `architecture.md`,
 
 ```bash
 uv sync --all-groups                 # install runtime + dev deps
-uv run pytest                        # tests (240 passed, 6 skipped, ~30s)
+uv run pytest                        # tests (257 passed, 6 skipped, ~40s)
 uv run ruff check src tests          # lint
 uv run ruff format --check src tests scripts
 uv run ty check                      # static types (Astral's `ty`, not mypy)
@@ -42,19 +42,26 @@ before considering a change done.
 Source is `src/video_lance/`. Rough layering (leaf → orchestration → front ends):
 
 - **Pure / config**: `config.py`, `models.py`, `schema.py`, `device.py`,
-  `discovery.py`, `segmenter.py`.
+  `discovery.py`, `segmenter.py`, `progress.py`.
 - **ffmpeg wrappers**: `probe.py`, `clipper.py`, `frames.py`.
 - **Models (lazy, process-cached)**: `transcribe.py`, `embed_text.py`,
   `embed_vision.py`.
 - **Storage**: `store.py` (LanceDB, three tables: `videos` / `segments` /
   `_metadata`).
 - **Orchestration**: `stages.py` (8-stage `Stage` protocol), `pipeline.py`.
-- **Retrieval**: `search.py`. **Front ends**: `cli.py` (Typer), `ui_app.py`
+- **Retrieval**: `search.py`. **Front ends**: `cli.py` (Typer),
+  `console_progress.py` (rich rendering of ingest progress), `ui_app.py`
   (Gradio).
 
 Pipeline stages, in order: Probe → Transcribe → Segment → Clip → Frame →
 EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
 `is_ready() == False` stage ends the run for that video.
+
+Ingest progress is an optional `on_progress` callback threaded
+`process_directory` → `process_video` → `PipelineContext`, emitting
+`ProgressEvent`s (`progress.py`). `None` = no-op, so pipeline code never
+branches on whether anyone is watching; the CLI renders them with
+`ConsoleProgress`, the UI streams them from a worker thread.
 
 ## Conventions
 
