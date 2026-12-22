@@ -181,7 +181,7 @@ cython_debug/
 .cursorindexingignore
 
 videos/
-video-lance.db/
+lance-video.db/
 
 **/.DS_Store
 

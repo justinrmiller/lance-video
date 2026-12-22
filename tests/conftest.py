@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from lance_video.models import TranscriptWord
 from tests.fixtures.make_fixture import make_fixture
-from video_lance.models import TranscriptWord
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ def make_transcript():
 @pytest.fixture(scope="session")
 def fixture_video(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Generate the deterministic 10s color-bar fixture once per test session."""
-    target_dir = tmp_path_factory.mktemp("video_lance_fixture")
+    target_dir = tmp_path_factory.mktemp("lance_video_fixture")
     target = target_dir / "sample.mp4"
     make_fixture(target)
     return target

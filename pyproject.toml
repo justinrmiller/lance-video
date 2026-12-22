@@ -3,45 +3,45 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "video-lance"
+name = "lance-video"
 version = "0.1.0"
 description = "Video indexing pipeline with LanceDB blob columns"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
-    "pydantic>=2.13",
+    "pydantic>=2.14",
     "faster-whisper>=1.2",
-    "Pillow>=12.3",
-    "sentence-transformers>=5.6",
-    "transformers>=5.13",
-    "torch>=2.12.1",
+    "Pillow>=13.0",
+    "sentence-transformers>=6.3",
+    "transformers>=5.27",
+    "torch>=2.16",
     "numpy>=2.5",
     "sentencepiece>=0.2",
-    "lancedb>=0.34",
-    "pylance>=8.0",
-    "pyarrow>=24.0",
-    "gradio>=6.19",
+    "lancedb>=0.42",
+    "pylance>=15.0",
+    "pyarrow>=27.0",
+    "gradio>=6.34",
+    "typer>=0.29",
 ]
 
 [project.scripts]
-video-lance = "video_lance.cli:app"
+lance-video = "lance_video.cli:app"
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1",
-    "pytest-asyncio>=1.4",
+    "pytest>=9.2",
     "pytest-cov>=7.1",
-    "ruff>=0.15.20",
-    "ty>=0.0.56",
-    "pre-commit>=4.6",
+    "ruff>=0.17.8",
+    "ty>=1.5",
+    "pre-commit>=4.7",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/video_lance"]
+packages = ["src/lance_video"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -49,7 +49,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 # typer's `typer.Argument(...)` / `typer.Option(...)` defaults are the canonical
 # CLI pattern and are not a bug — silence B008 for the CLI module only.
-"src/video_lance/cli.py" = ["B008"]
+"src/lance_video/cli.py" = ["B008"]
 
 [tool.ty.src]
 # `ty` is Astral's fast type checker — our single static-type gate. mypy was
@@ -58,7 +58,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 include = ["src"]
 
 [tool.ty.environment]
-python-version = "3.12"
+python-version = "3.14"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -69,10 +69,10 @@ pythonpath = ["src"]
 # Branch coverage is on because several pieces
 # (segmenter, search fusion, pipeline orchestration) have branches the
 # unit tests deliberately exercise.
-source = ["src/video_lance"]
+source = ["src/lance_video"]
 branch = true
 omit = [
-    "src/video_lance/__init__.py",
+    "src/lance_video/__init__.py",
 ]
 
 [tool.coverage.report]

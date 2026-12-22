@@ -4,7 +4,7 @@ Guidance for Claude Code (and other agents) working in this repository.
 
 ## What this is
 
-`video-lance` indexes a directory of videos into a **LanceDB** store with
+`lance-video` indexes a directory of videos into a **LanceDB** store with
 multi-modal embeddings and searches it from a CLI or a Gradio web app. Ingest
 splits each video into overlapping time **segments** and stores, per segment: the
 transcript text, a text embedding (e5-instruct, 1024-d), a keyframe's visual
@@ -17,16 +17,16 @@ Deep-dive docs live in [`docs/`](docs/README.md): `architecture.md`,
 
 ```bash
 uv sync --all-groups                 # install runtime + dev deps
-uv run pytest                        # tests (240 passed, 6 skipped, ~30s)
+uv run pytest                        # tests (284 passed, 6 skipped)
 uv run ruff check src tests          # lint
 uv run ruff format --check src tests scripts
 uv run ty check                      # static types (Astral's `ty`, not mypy)
-VL_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py   # opt-in, downloads ~6GB
+LV_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py   # opt-in, downloads ~6GB
 
-uv run video-lance ingest ./videos --db-path ./video-lance.db
-uv run video-lance search "..." --mode text|visual|multi
-uv run video-lance info | reindex
-uv run video-lance ui                # Gradio at http://127.0.0.1:7860
+uv run lance-video ingest ./videos --db-path ./lance-video.db
+uv run lance-video search "..." --mode text|visual|multi
+uv run lance-video info | reindex
+uv run lance-video ui                # Gradio at http://127.0.0.1:7860
 ```
 
 Run the full gate (`pytest` + `ruff check` + `ruff format --check` + `ty check`)
@@ -34,12 +34,12 @@ before considering a change done.
 
 ## Requirements
 
-- **Python 3.12+**, **ffmpeg + ffprobe** on `PATH`, **uv** for env management.
+- **Python 3.14+**, **ffmpeg + ffprobe** on `PATH`, **uv** for env management.
 - Optional GPU (CUDA/MPS) — auto-detected, falls back to CPU.
 
 ## Architecture at a glance
 
-Source is `src/video_lance/`. Rough layering (leaf → orchestration → front ends):
+Source is `src/lance_video/`. Rough layering (leaf → orchestration → front ends):
 
 - **Pure / config**: `config.py`, `models.py`, `schema.py`, `device.py`,
   `discovery.py`, `segmenter.py`.
@@ -59,7 +59,7 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
 ## Conventions
 
 - `from __future__ import annotations` in every module; fully typed (`ty` gates).
-- Ruff: `E,F,I,UP,B,SIM`, line length 100, target `py312`. `cli.py` is exempt
+- Ruff: `E,F,I,UP,B,SIM`, line length 100, target `py314`. `cli.py` is exempt
   from `B008` (Typer `Option(...)` defaults).
 - Tests use a deterministic 10s fixture video (`conftest.py` `fixture_video`) and
   hash-based model fakes (`tests/_fakes.py`) — no real weights during `pytest`.
@@ -69,9 +69,10 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
 
 ## Gotchas / non-obvious invariants
 
-- **Blob columns** (`clip_bytes`, `keyframe_jpeg`) are Lance **Blob V1** — normal
-  reads return descriptors, not bytes. Always read them via
-  `store.read_segment_blob`.
+- **Blob columns** (`clip_bytes`, `keyframe_jpeg`) are promoted to **Blob V2**
+  (`lance.blob.v2`) on new format `2.2+` stores created with `lancedb` 0.42+;
+  legacy format `2.1` stores remain Blob V1. Normal reads return descriptors,
+  not bytes — always read them via `store.read_segment_blob`.
 - **Embedding-model guard**: ingest calls `store.assert_or_set_embedding_models`.
   Switching to a different model (even same dimension) against a populated store
   raises `EmbeddingModelMismatch` unless `--force`. Embedding dims are

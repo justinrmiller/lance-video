@@ -6,11 +6,10 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
-from video_lance import search, store
-from video_lance.config import Config, FrameSamplingConfig, SegmentationConfig
-from video_lance.pipeline import process_video
-from video_lance.search import (
+from lance_video import search, store
+from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
+from lance_video.pipeline import process_video
+from lance_video.search import (
     _rrf_fuse,
     db_info,
     ensure_indexes,
@@ -19,6 +18,7 @@ from video_lance.search import (
     search_text,
     search_visual,
 )
+from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 # -- pure helpers -------------------------------------------------------------
 
@@ -336,3 +336,178 @@ def test_db_info_empty_db(tmp_path: Path) -> None:
     assert info.segments == 0
     assert info.text_embed_model is None
     assert info.vision_embed_model is None
+
+
+def test_search_visual_uses_cosine_metric_for_similarity(tmp_path: Path) -> None:
+    """Regression: LanceDB brute-force search defaults to L2 unless .metric('cosine')
+    is specified, which breaks `1.0 - _distance` (orthogonal gave -1, opposite -3)."""
+    import numpy as np
+
+    from lance_video.schema import TEXT_EMBED_DIM, VISION_EMBED_DIM
+
+    tables = store.ensure_tables(store.connect(tmp_path / "cosine.db"))
+    store.upsert_video(
+        tables,
+        store.VideoRow(
+            video_id="v0",
+            source_path="/v0.mp4",
+            relative_path="v0.mp4",
+            duration_s=6.0,
+            fps=30.0,
+            width=320,
+            height=240,
+            codec="h264",
+            size_bytes=100,
+            ingested_at=__import__("datetime").datetime.now(__import__("datetime").UTC),
+            segment_seconds=2.0,
+            overlap_seconds=0.0,
+            transcript_full="",
+        ),
+    )
+
+    def _unit(idx: int, sign: float = 1.0) -> list[float]:
+        v = [0.0] * VISION_EMBED_DIM
+        v[idx] = sign
+        return v
+
+    rows = [
+        store.SegmentRow(
+            segment_id=f"v0:00000{i}",
+            video_id="v0",
+            idx=i,
+            start_s=float(i * 2),
+            end_s=float((i + 1) * 2),
+            keyframe_t_s=float(i * 2 + 1),
+            text=label,
+            text_embedding=[0.0] * TEXT_EMBED_DIM,
+            visual_embedding=vec,
+            clip_bytes=b"clip",
+            keyframe_jpeg=b"jpg",
+        )
+        for i, (label, vec) in enumerate(
+            [("same", _unit(0, 1.0)), ("ortho", _unit(1, 1.0)), ("opp", _unit(0, -1.0))]
+        )
+    ]
+    store.upsert_segments(tables, rows)
+
+    class _UnitVision:
+        def encode_text(self, _text: str) -> np.ndarray:
+            q = np.zeros(VISION_EMBED_DIM, dtype=np.float32)
+            q[0] = 1.0
+            return q
+
+    hits = search_visual(tables, _UnitVision(), query="q", limit=3)  # type: ignore[arg-type]
+    by_text = {h.text: h.score for h in hits}
+    assert by_text["same"] == pytest.approx(1.0, abs=1e-4)
+    assert by_text["ortho"] == pytest.approx(0.0, abs=1e-4)
+    assert by_text["opp"] == pytest.approx(-1.0, abs=1e-4)
+
+
+def test_search_text_fts_respects_sql_filter(ingested_db: store.StoreTables) -> None:
+    ensure_indexes(ingested_db)
+    hits = search_text(ingested_db, fake_text_embedder(), "magenta", limit=5, sql_filter="idx >= 3")
+    assert hits
+    assert all(h.idx >= 3 for h in hits)
+
+
+def test_normalize_fused_scores_edges() -> None:
+    from lance_video.search import _normalize_fused_scores
+
+    assert _normalize_fused_scores([]) == []
+    zero = [("a", 0.0, {"text": 0.0})]
+    assert _normalize_fused_scores(zero) == zero
+
+
+def test_existing_index_names_handles_exception() -> None:
+    from lance_video.search import _existing_index_names
+
+    class _BrokenTable:
+        def list_indices(self) -> list[object]:
+            raise RuntimeError("boom")
+
+    assert _existing_index_names(_BrokenTable()) == set()
+
+
+def test_ensure_indexes_branches_with_fake_table() -> None:
+    from types import SimpleNamespace
+
+    from lancedb.index import IvfFlat, IvfPq
+
+    class _FakeSegments:
+        def __init__(
+            self,
+            n_rows: int,
+            *,
+            existing: list[str] | None = None,
+            fail_fts: bool = False,
+            fail_vec: bool = False,
+        ) -> None:
+            self._n = n_rows
+            self._existing = [SimpleNamespace(name=name) for name in (existing or [])]
+            self._fail_fts = fail_fts
+            self._fail_vec = fail_vec
+            self.configs: list[tuple[str, object, str | None]] = []
+
+        def list_indices(self) -> list[object]:
+            return self._existing
+
+        def count_rows(self) -> int:
+            return self._n
+
+        def create_index(
+            self,
+            column: str,
+            *,
+            config: object,
+            replace: bool = False,
+            name: str | None = None,
+        ) -> None:
+            if column == "text" and self._fail_fts:
+                raise RuntimeError("fts fail")
+            if column != "text" and self._fail_vec:
+                raise RuntimeError("vec fail")
+            self.configs.append((column, config, name))
+
+    # FTS fails, existing vector indexes stay untouched.
+    fake_existing = _FakeSegments(
+        300,
+        existing=["text_embedding_idx", "visual_embedding_idx"],
+        fail_fts=True,
+    )
+    st = ensure_indexes(SimpleNamespace(segments=fake_existing))  # type: ignore[arg-type]
+    assert st.fts_text.startswith("skipped: fts fail")
+    assert st.vec_text == "exists"
+    assert st.vec_visual == "exists"
+
+    # 256 <= n < 100_000 builds IvfFlat.
+    fake_flat = _FakeSegments(500)
+    st_flat = ensure_indexes(SimpleNamespace(segments=fake_flat))  # type: ignore[arg-type]
+    assert st_flat.fts_text == "ok"
+    assert st_flat.vec_text == "ok"
+    assert st_flat.vec_visual == "ok"
+    vec_cfgs = [cfg for col, cfg, _ in fake_flat.configs if col != "text"]
+    assert all(isinstance(c, IvfFlat) for c in vec_cfgs)
+
+    # n >= 100_000 builds IvfPq.
+    fake_pq = _FakeSegments(100_000)
+    st_pq = ensure_indexes(SimpleNamespace(segments=fake_pq))  # type: ignore[arg-type]
+    assert st_pq.vec_text == "ok"
+    assert st_pq.vec_visual == "ok"
+    pq_cfgs = [cfg for col, cfg, _ in fake_pq.configs if col != "text"]
+    assert all(isinstance(c, IvfPq) for c in pq_cfgs)
+
+    # Residual vector index error reports skipped.
+    fake_fail = _FakeSegments(500, fail_vec=True)
+    st_fail = ensure_indexes(SimpleNamespace(segments=fake_fail))  # type: ignore[arg-type]
+    assert st_fail.vec_text.startswith("skipped: vec fail")
+    assert st_fail.vec_visual.startswith("skipped: vec fail")
+
+
+def test_index_label_fallbacks() -> None:
+    from types import SimpleNamespace
+
+    from lance_video.search import _index_label
+
+    assert _index_label(SimpleNamespace(name="idx_only", columns=[])) == "idx_only"
+    assert _index_label(SimpleNamespace(name="", columns=["text"])) == "text"
+    assert _index_label("raw-obj") == "'raw-obj'"

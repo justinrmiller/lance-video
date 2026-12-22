@@ -7,8 +7,8 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from video_lance.device import resolve_device
-from video_lance.schema import VISION_EMBED_DIM
+from lance_video.device import resolve_device
+from lance_video.schema import VISION_EMBED_DIM
 
 __all__ = [
     "DEFAULT_VISION_MODEL",

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from video_lance.config import SegmentationConfig
-from video_lance.segmenter import compute_segments
+from lance_video.config import SegmentationConfig
+from lance_video.segmenter import compute_segments
 
 
 def test_duration_zero_returns_empty() -> None:

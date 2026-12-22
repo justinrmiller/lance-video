@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from video_lance.config import FrameSamplingConfig, SegmentationConfig
+from lance_video.config import FrameSamplingConfig, SegmentationConfig
 
 
 def test_segmentation_defaults() -> None:

@@ -1,15 +1,15 @@
 """Integration tests against the real e5 / SigLIP / Whisper model weights.
 
-**Skipped by default.** Set `VL_INTEGRATION=1` to run:
+**Skipped by default.** Set `LV_INTEGRATION=1` to run:
 
-    VL_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
+    LV_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
 
 These tests download multi-GB model weights on first run (~3 GB for e5,
 ~3.5 GB for SigLIP-SO400M, ~40 MB for Whisper tiny.en) into
 `~/.cache/huggingface` and are slow on CPU. They exist for one specific
 reason: the unit-test fakes bypass the real model loaders, so missing
 transitive native deps (e.g. `sentencepiece` for SigLIP's tokenizer, which
-bit us live) don't surface until someone actually runs `video-lance ingest`
+bit us live) don't surface until someone actually runs `lance-video ingest`
 on a real video. Running this file catches that class of bug.
 
 Each test is intentionally minimal — load the wrapper, run one tiny
@@ -26,16 +26,16 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from video_lance import embed_text as embed_text_mod
-from video_lance import embed_vision as embed_vision_mod
-from video_lance import transcribe as transcribe_mod
-from video_lance.embed_text import DEFAULT_TEXT_MODEL, TEXT_EMBED_DIM, get_text_embedder
-from video_lance.embed_vision import DEFAULT_VISION_MODEL, VISION_EMBED_DIM, get_vision_embedder
-from video_lance.transcribe import get_transcriber
+from lance_video import embed_text as embed_text_mod
+from lance_video import embed_vision as embed_vision_mod
+from lance_video import transcribe as transcribe_mod
+from lance_video.embed_text import DEFAULT_TEXT_MODEL, TEXT_EMBED_DIM, get_text_embedder
+from lance_video.embed_vision import DEFAULT_VISION_MODEL, VISION_EMBED_DIM, get_vision_embedder
+from lance_video.transcribe import get_transcriber
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("VL_INTEGRATION"),
-    reason="integration tests are opt-in; set VL_INTEGRATION=1 to run",
+    not os.environ.get("LV_INTEGRATION"),
+    reason="integration tests are opt-in; set LV_INTEGRATION=1 to run",
 )
 
 

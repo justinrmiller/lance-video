@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from video_lance import transcribe as transcribe_mod
-from video_lance.transcribe import WhisperTranscriber, get_transcriber
+from lance_video import transcribe as transcribe_mod
+from lance_video.transcribe import WhisperTranscriber, get_transcriber
 
 
 @dataclass
@@ -157,3 +157,12 @@ def test_transcriber_remembers_config(monkeypatch: pytest.MonkeyPatch) -> None:
     assert t.model_name == "medium.en"
     assert t.device == "cpu"
     assert t.compute_type == "int8"
+
+
+def test_get_transcriber_maps_mps_to_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    instances = _install_fake(monkeypatch)
+    t_mps = get_transcriber("small.en", "mps", "int8")
+    t_cpu = get_transcriber("small.en", "cpu", "int8")
+    assert t_mps is t_cpu
+    assert t_mps.device == "cpu"
+    assert len(instances) == 1

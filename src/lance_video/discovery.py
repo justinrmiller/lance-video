@@ -4,7 +4,7 @@ import fnmatch
 from collections.abc import Iterable
 from pathlib import Path
 
-from video_lance.config import DEFAULT_INCLUDE
+from lance_video.config import DEFAULT_INCLUDE
 
 
 def _any_match(name: str, patterns: Iterable[str]) -> bool:

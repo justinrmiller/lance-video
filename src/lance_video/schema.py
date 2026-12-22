@@ -11,13 +11,13 @@ VIDEOS_TABLE = "videos"
 SEGMENTS_TABLE = "segments"
 METADATA_TABLE = "_metadata"
 
-# Blob V1 opt-in: tagging a binary column with `lance-encoding:blob=true` tells
-# Lance to store the payload out-of-line — the column holds descriptors, not the
-# raw bytes — so large values don't bloat columnar scans. Reads go through
-# `Dataset.take_blobs`. This is the legacy blob encoding (Lance file format
-# <= 2.1). The newer adaptive Blob V2 (inline / packed / dedicated / external,
-# file format 2.2+) is a future upgrade, currently blocked on LanceDB being able
-# to *create* 2.2 datasets — `lancedb` 0.33's create_table pins format 2.1.
+# Blob storage opt-in: tagging a `large_binary` column with
+# `lance-encoding:blob=true` tells Lance to store the payload out-of-line so
+# large values don't bloat columnar scans. Reads go through `Dataset.take_blobs`.
+# On Lance file format <= 2.1 this produces Blob V1; `lancedb` 0.42+ defaults
+# new tables to format 2.2 and automatically promotes `lance-encoding:blob=true`
+# columns to adaptive Blob V2 (`lance.blob.v2`). `Dataset.take_blobs` reads both,
+# and keeping the metadata tag preserves compatibility with older 2.1 stores.
 _BLOB_METADATA = {"lance-encoding:blob": "true"}
 
 

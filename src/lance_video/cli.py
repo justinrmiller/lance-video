@@ -4,27 +4,27 @@ from pathlib import Path
 
 import typer
 
-from video_lance import discovery, pipeline, search, store
-from video_lance.config import (
+from lance_video import discovery, pipeline, search, store
+from lance_video.config import (
     DEFAULT_INCLUDE,
     Config,
     FrameSamplingConfig,
     SegmentationConfig,
 )
-from video_lance.embed_text import DEFAULT_TEXT_MODEL, get_text_embedder
-from video_lance.embed_vision import DEFAULT_VISION_MODEL, get_vision_embedder
-from video_lance.transcribe import get_transcriber
+from lance_video.embed_text import DEFAULT_TEXT_MODEL, get_text_embedder
+from lance_video.embed_vision import DEFAULT_VISION_MODEL, get_vision_embedder
+from lance_video.transcribe import get_transcriber
 
 app = typer.Typer(
     add_completion=False,
-    help="video-lance: index a directory of videos into a LanceDB store.",
+    help="lance-video: index a directory of videos into a LanceDB store.",
     no_args_is_help=True,
 )
 
 
 @app.callback()
 def _root() -> None:
-    """video-lance: pipelines and search over a LanceDB video index."""
+    """lance-video: pipelines and search over a LanceDB video index."""
     # The presence of this callback forces typer to keep `ingest` (and future
     # `search`/`info`/`reindex`) as subcommands rather than collapsing them.
 
@@ -53,13 +53,9 @@ def ingest(
     workers: int = typer.Option(1, "--workers", min=1),
     device: str = typer.Option("auto", "--device", help="auto|cuda|mps|cpu"),
     whisper_model: str = typer.Option("small.en", "--whisper-model"),
-    text_embed_model: str = typer.Option(
-        "intfloat/multilingual-e5-large-instruct", "--text-embed-model"
-    ),
-    vision_embed_model: str = typer.Option(
-        "google/siglip2-so400m-patch14-384", "--vision-embed-model"
-    ),
-    db_path: Path = typer.Option(Path("./video-lance.db"), "--db-path"),
+    text_embed_model: str = typer.Option(DEFAULT_TEXT_MODEL, "--text-embed-model"),
+    vision_embed_model: str = typer.Option(DEFAULT_VISION_MODEL, "--vision-embed-model"),
+    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
     include: str = typer.Option(",".join(DEFAULT_INCLUDE), "--include"),
     exclude: str = typer.Option("", "--exclude"),
     force: bool = typer.Option(False, "--force", help="Re-ingest even if already indexed."),
@@ -155,7 +151,7 @@ def search_cmd(
     mode: str = typer.Option("text", "--mode", help="text | visual | multi"),
     visual_weight: float = typer.Option(0.4, "--visual-weight", min=0.0, max=1.0),
     sql_filter: str | None = typer.Option(None, "--filter", help="SQL WHERE expression"),
-    db_path: Path = typer.Option(Path("./video-lance.db"), "--db-path"),
+    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
     device: str = typer.Option("auto", "--device"),
     text_embed_model: str | None = typer.Option(None, "--text-embed-model"),
     vision_embed_model: str | None = typer.Option(None, "--vision-embed-model"),
@@ -185,6 +181,9 @@ def search_cmd(
     elif mode == "visual":
         if image is None and not query:
             typer.echo("visual mode requires QUERY or --image", err=True)
+            raise typer.Exit(code=2)
+        if image is not None and not image.exists():
+            typer.echo(f"image not found: {image}", err=True)
             raise typer.Exit(code=2)
         vision_embedder = get_vision_embedder(vision_model, device=device)
         hits = search.search_visual(
@@ -228,7 +227,7 @@ def search_cmd(
 
 @app.command("info")
 def info_cmd(
-    db_path: Path = typer.Option(Path("./video-lance.db"), "--db-path"),
+    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
 ) -> None:
     """Report row counts, embedding models, and segment-table indexes."""
     if not db_path.exists():
@@ -254,7 +253,7 @@ def info_cmd(
 
 @app.command("reindex")
 def reindex_cmd(
-    db_path: Path = typer.Option(Path("./video-lance.db"), "--db-path"),
+    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
 ) -> None:
     """Drop and rebuild the FTS + vector indexes on the `segments` table."""
     if not db_path.exists():
@@ -270,7 +269,7 @@ def reindex_cmd(
 
 @app.command("ui")
 def ui_cmd(
-    db_path: Path = typer.Option(Path("./video-lance.db"), "--db-path"),
+    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
     host: str = typer.Option("127.0.0.1", "--host"),
     port: int = typer.Option(7860, "--port"),
     device: str = typer.Option("auto", "--device"),
@@ -283,8 +282,8 @@ def ui_cmd(
     browser), and starts a Gradio server on `--host:--port`.
     """
     # Lazy import — gradio brings in a sizeable web stack and we don't want
-    # `video-lance --help` to pay for it.
-    from video_lance.ui_app import launch
+    # `lance-video --help` to pay for it.
+    from lance_video.ui_app import launch
 
     launch(db_path=db_path, host=host, port=port, device=device, share=share)
 

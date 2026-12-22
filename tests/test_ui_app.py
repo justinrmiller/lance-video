@@ -6,11 +6,10 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
-from video_lance import store
-from video_lance.config import Config, FrameSamplingConfig, SegmentationConfig
-from video_lance.pipeline import process_video
-from video_lance.ui_app import (
+from lance_video import store
+from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
+from lance_video.pipeline import process_video
+from lance_video.ui_app import (
     DISCOVER_COLUMNS,
     SEARCH_RESULT_COLUMNS,
     SEGMENTS_COLUMNS,
@@ -29,6 +28,7 @@ from video_lance.ui_app import (
     run_ingest_streaming,
     run_search,
 )
+from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def ctx(tmp_path: Path, fixture_video: Path) -> AppContext:
 
 def test_run_search_text(ctx: AppContext) -> None:
     # Build FTS first so the hybrid path runs both legs.
-    from video_lance.search import ensure_indexes
+    from lance_video.search import ensure_indexes
 
     ensure_indexes(ctx.tables)
 
@@ -173,7 +173,7 @@ def test_play_clip_no_selection_returns_none(ctx: AppContext) -> None:
 
 
 def test_hit_to_state_round_trip_keys() -> None:
-    from video_lance.search import SearchHit
+    from lance_video.search import SearchHit
 
     hit = SearchHit(
         segment_id="x:000000",
@@ -197,7 +197,7 @@ def test_hit_to_state_round_trip_keys() -> None:
 
 
 def test_result_row_format() -> None:
-    from video_lance.search import SearchHit
+    from lance_video.search import SearchHit
 
     hit = SearchHit(
         segment_id="x:000000",
@@ -224,7 +224,7 @@ def test_build_context_cold_starts_on_missing_db(
     """A nonexistent DB path is created as an empty store rather than raising,
     so the UI can launch cold and ingest from the Ingest tab. Search over the
     empty store returns no results."""
-    import video_lance.ui_app as ui_app
+    import lance_video.ui_app as ui_app
 
     monkeypatch.setattr(ui_app, "get_text_embedder", lambda *a, **k: fake_text_embedder())
     monkeypatch.setattr(ui_app, "get_vision_embedder", lambda *a, **k: fake_vision_embedder())
@@ -247,7 +247,7 @@ def test_build_context_cold_starts_on_missing_db(
 def test_build_app_runs(ctx: AppContext) -> None:
     """`build_app` should import gradio + return a Blocks without crashing.
     We don't launch a server, just verify construction."""
-    from video_lance.ui_app import build_app
+    from lance_video.ui_app import build_app
 
     demo = build_app(ctx)
     # Gradio Blocks expose `.fns` (a registry of event handlers) and `.title`.
@@ -520,3 +520,177 @@ def test_app_context_carries_device_and_whisper_model() -> None:
     )
     assert ctx.device == "cuda"
     assert ctx.whisper_model == "medium.en"
+
+
+def test_app_context_get_transcriber_delegates(monkeypatch: pytest.MonkeyPatch) -> None:
+    import lance_video.ui_app as ui_app
+
+    seen: list[tuple[str, str]] = []
+
+    def _fake_get(model_name: str, *, device: str = "auto") -> object:
+        seen.append((model_name, device))
+        return fake_transcriber()
+
+    monkeypatch.setattr(ui_app, "get_transcriber", _fake_get)
+    ctx = AppContext(
+        db_path=Path("/tmp/unused"),
+        tables=object(),  # type: ignore[arg-type]
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+        device="cpu",
+        whisper_model="tiny.en",
+    )
+    ctx.get_transcriber()
+    assert seen == [("tiny.en", "cpu")]
+
+
+def test_result_row_truncates_long_text() -> None:
+    from lance_video.search import SearchHit
+
+    hit = SearchHit(
+        segment_id="x:000000",
+        video_id="x",
+        source_path="/a.mp4",
+        relative_path="a.mp4",
+        idx=0,
+        start_s=0.0,
+        end_s=2.0,
+        text="w" * 120,
+        score=0.5,
+    )
+    row = _result_row(1, hit)
+    assert row[4] == ("w" * 87) + "..."
+
+
+def test_play_clip_missing_blob_returns_none(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _missing(*_a: object, **_kw: object) -> bytes:
+        raise KeyError("gone")
+
+    monkeypatch.setattr(store, "read_segment_blob", _missing)
+    assert play_clip(ctx, [{"segment_id": "v:000000"}], 0) is None
+
+
+def test_list_videos_empty_and_sorted(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path
+) -> None:
+    assert list_videos(fresh_ctx.tables) == []
+
+    root = tmp_path / "sorted"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "z.mp4")
+    shutil.copy(fixture_video, root / "a.mp4")
+    for _ in run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False):
+        pass
+    rows = list_videos(fresh_ctx.tables)
+    assert [r["relative_path"] for r in rows] == ["a.mp4", "z.mp4"]
+
+
+def test_discover_for_table_edge_cases(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Note: pathlib collapses Path("") to Path(".") before the call, so callers
+    # guard empty strings directly; Path("   ") covers the blank-strip path.
+    assert discover_for_table(Path("   ")) == []
+
+    one = tmp_path / "one.mp4"
+    shutil.copy(fixture_video, one)
+    single_rows = discover_for_table(one)
+    assert len(single_rows) == 1
+    assert single_rows[0]["relative_path"] == "one.mp4"
+
+    orig_stat = Path.stat
+
+    def _boom_stat(self: Path, *a: object, **kw: object):
+        if self.name == "one.mp4":
+            raise OSError("no access")
+        return orig_stat(self, *a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "stat", _boom_stat)
+    rows = discover_for_table(one)
+    assert rows[0]["size_mb"] == 0.0
+
+
+def test_run_ingest_streaming_blank_and_invalid_config(
+    fresh_ctx: AppContext, tmp_path: Path
+) -> None:
+    assert list(run_ingest_streaming(fresh_ctx, Path("   "))) == [(1.0, "no path provided")]
+
+    root = tmp_path / "vids"
+    root.mkdir()
+    prog, log = list(
+        run_ingest_streaming(fresh_ctx, root, segment_seconds=5.0, overlap_seconds=5.0)
+    )[-1]
+    assert prog == 1.0
+    assert "invalid config:" in log
+
+
+def test_run_ingest_streaming_globs_mismatch_and_failure(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path
+) -> None:
+    root = tmp_path / "glob_root"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "keep.mp4")
+    shutil.copy(fixture_video, root / "skip_me.mp4")
+    (root / "bad.mp4").write_bytes(b"not a video")
+
+    last_log = ""
+    for _p, log in run_ingest_streaming(
+        fresh_ctx,
+        root,
+        segment_seconds=2.0,
+        merge_short_tail=False,
+        include=("*.mp4",),
+        exclude=("*skip*",),
+    ):
+        last_log = log
+    assert "succeeded=1" in last_log
+    assert "failed=1" in last_log
+    assert "FAILED" in last_log
+
+    # Different embedder model on populated store aborts before transcribing.
+    fresh_ctx.text_embedder.model_name = "other-e5"
+    prog, msg = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0))[-1]
+    assert prog == 1.0
+    assert "ingest aborted:" in msg
+
+
+def test_build_app_empty_db(fresh_ctx: AppContext) -> None:
+    from lance_video.ui_app import build_app
+
+    demo = build_app(fresh_ctx)
+    assert demo is not None
+
+
+def test_launch_wires_context_app_and_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import lance_video.ui_app as ui_app
+
+    calls: dict[str, object] = {}
+
+    class _FakeDemo:
+        def launch(self, **kwargs: object) -> None:
+            calls["launch"] = kwargs
+
+    def _fake_ctx(db_path: Path, *, device: str = "auto") -> object:
+        calls["ctx"] = (db_path, device)
+        return object()
+
+    def _fake_app(ctx: object) -> _FakeDemo:
+        calls["app"] = ctx is not None
+        return _FakeDemo()
+
+    monkeypatch.setattr(ui_app, "build_context", _fake_ctx)
+    monkeypatch.setattr(ui_app, "build_app", _fake_app)
+
+    db_path = tmp_path / "db"
+    ui_app.launch(db_path, host="0.0.0.0", port=7861, device="cpu", share=True)
+    assert calls["ctx"] == (db_path, "cpu")
+    assert calls["app"] is True
+    launch_kw = calls["launch"]
+    assert isinstance(launch_kw, dict)
+    assert launch_kw["server_name"] == "0.0.0.0"
+    assert launch_kw["server_port"] == 7861
+    assert launch_kw["share"] is True

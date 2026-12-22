@@ -62,6 +62,8 @@ def extract_clip_bytes(
     """
     if not path.exists():
         raise FileNotFoundError(path)
+    if start_s < 0:
+        raise ValueError(f"start_s must be >= 0, got {start_s}")
     if end_s <= start_s:
         raise ValueError(f"end_s ({end_s}) must be > start_s ({start_s})")
 

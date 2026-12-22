@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from video_lance.config import SegmentationConfig
-from video_lance.models import TranscriptWord
+from lance_video.config import SegmentationConfig
+from lance_video.models import TranscriptWord
 
 
 def compute_segments(
@@ -22,8 +22,6 @@ def compute_segments(
     i = 0
     while True:
         start = i * step
-        if start >= duration_s:
-            break
         end = min(start + cfg.segment_seconds, duration_s)
         segments.append((start, end))
         if end >= duration_s:

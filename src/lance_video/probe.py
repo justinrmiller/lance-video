@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from video_lance.models import VideoMeta
+from lance_video.models import VideoMeta
 
 
 class ProbeError(RuntimeError):

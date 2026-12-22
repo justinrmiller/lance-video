@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from video_lance.config import FrameSamplingConfig
+from lance_video.config import FrameSamplingConfig
 
 
 class FrameExtractError(RuntimeError):

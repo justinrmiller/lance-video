@@ -4,17 +4,17 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from video_lance import discovery
-from video_lance.config import Config
-from video_lance.embed_text import E5Embedder
-from video_lance.embed_vision import SigLIPEmbedder
-from video_lance.stages import (
+from lance_video import discovery
+from lance_video.config import Config
+from lance_video.embed_text import E5Embedder
+from lance_video.embed_vision import SigLIPEmbedder
+from lance_video.stages import (
     DEFAULT_STAGES,
     PipelineContext,
     Stage,
 )
-from video_lance.store import StoreTables
-from video_lance.transcribe import WhisperTranscriber
+from lance_video.store import StoreTables
+from lance_video.transcribe import WhisperTranscriber
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +164,7 @@ def _build_indexes(tables: StoreTables) -> None:
     Imported lazily because `search` depends on `pipeline` only at call time
     (avoids the circular import setup that would otherwise need a guarded
     `if TYPE_CHECKING:`)."""
-    from video_lance import search as search_mod
+    from lance_video import search as search_mod
 
     status = search_mod.ensure_indexes(tables, replace=False)
     logger.info(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from video_lance.discovery import walk
+from lance_video.discovery import walk
 
 
 def _touch(p: Path, content: bytes = b"") -> Path:

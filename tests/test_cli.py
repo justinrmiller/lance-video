@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from video_lance import cli as cli_mod
-from video_lance.cli import app
+from lance_video import cli as cli_mod
+from lance_video.cli import app
 
 runner = CliRunner()
 
@@ -242,3 +242,195 @@ def test_search_missing_db(tmp_path: Path) -> None:
     )
     assert result.exit_code == 2
     assert "no database" in result.stderr
+
+
+def test_ingest_model_mismatch_exits_2(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = _build_ingested_db(tmp_path, fixture_video, monkeypatch)
+    src = tmp_path / "src"
+    result = runner.invoke(
+        app,
+        [
+            "ingest",
+            str(src),
+            "--db-path",
+            str(db_path),
+            "--text-embed-model",
+            "different-model",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "refusing to ingest" in result.stderr
+
+
+def test_ingest_repeat_skips_and_broken_fails(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
+
+    monkeypatch.setattr(cli_mod, "get_transcriber", lambda *a, **kw: fake_transcriber())
+    monkeypatch.setattr(cli_mod, "get_text_embedder", lambda *a, **kw: fake_text_embedder())
+    monkeypatch.setattr(cli_mod, "get_vision_embedder", lambda *a, **kw: fake_vision_embedder())
+
+    src = tmp_path / "src"
+    src.mkdir()
+    shutil.copy(fixture_video, src / "good.mp4")
+    db_path = tmp_path / "db"
+
+    args = [
+        "ingest",
+        str(src),
+        "--segment-seconds",
+        "2",
+        "--no-merge-short-tail",
+        "--db-path",
+        str(db_path),
+    ]
+    assert runner.invoke(app, args).exit_code == 0
+
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0
+    assert "skip" in second.stdout
+    assert "skipped=1" in second.stdout
+
+    (src / "broken.mp4").write_bytes(b"not a video")
+    third = runner.invoke(app, args)
+    assert third.exit_code == 2
+    assert "FAILED" in third.stdout
+
+
+def test_ingest_single_file_sets_basename_relative_path(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lance_video import store
+    from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
+
+    monkeypatch.setattr(cli_mod, "get_transcriber", lambda *a, **kw: fake_transcriber())
+    monkeypatch.setattr(cli_mod, "get_text_embedder", lambda *a, **kw: fake_text_embedder())
+    monkeypatch.setattr(cli_mod, "get_vision_embedder", lambda *a, **kw: fake_vision_embedder())
+
+    single = tmp_path / "vid.mp4"
+    shutil.copy(fixture_video, single)
+    db_path = tmp_path / "db"
+    res = runner.invoke(
+        app,
+        [
+            "ingest",
+            str(single),
+            "--segment-seconds",
+            "2",
+            "--no-merge-short-tail",
+            "--db-path",
+            str(db_path),
+        ],
+    )
+    assert res.exit_code == 0, res.stdout
+    tables = store.ensure_tables(store.connect(db_path))
+    row = store.get_video(tables, store.video_id_for_path(single))
+    assert row is not None
+    assert row["relative_path"] == "vid.mp4"
+
+
+def test_search_validation_errors(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = _build_ingested_db(tmp_path, fixture_video, monkeypatch)
+
+    r_text = runner.invoke(app, ["search", "", "--mode", "text", "--db-path", str(db_path)])
+    assert r_text.exit_code == 2
+    assert "text mode requires" in r_text.stderr
+
+    r_vis = runner.invoke(app, ["search", "", "--mode", "visual", "--db-path", str(db_path)])
+    assert r_vis.exit_code == 2
+    assert "visual mode requires" in r_vis.stderr
+
+    missing_img = tmp_path / "missing.jpg"
+    r_img = runner.invoke(
+        app,
+        ["search", "", "--mode", "visual", "--image", str(missing_img), "--db-path", str(db_path)],
+    )
+    assert r_img.exit_code == 2
+    assert "image not found" in r_img.stderr
+
+    r_multi = runner.invoke(app, ["search", "", "--mode", "multi", "--db-path", str(db_path)])
+    assert r_multi.exit_code == 2
+    assert "multi mode requires" in r_multi.stderr
+
+
+def test_search_no_results_and_snippet_formatting(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lance_video.search import SearchHit
+
+    db_path = _build_ingested_db(tmp_path, fixture_video, monkeypatch)
+    empty = runner.invoke(
+        app,
+        ["search", "red", "--mode", "visual", "--filter", "idx > 999", "--db-path", str(db_path)],
+    )
+    assert empty.exit_code == 0
+    assert "no results" in empty.stdout
+
+    fake_hits = [
+        SearchHit(
+            segment_id="v:000000",
+            video_id="v",
+            source_path="/v.mp4",
+            relative_path="v.mp4",
+            idx=0,
+            start_s=0.0,
+            end_s=2.0,
+            text="a" * 140,
+            score=0.9,
+        ),
+        SearchHit(
+            segment_id="v:000001",
+            video_id="v",
+            source_path="/v.mp4",
+            relative_path="v.mp4",
+            idx=1,
+            start_s=2.0,
+            end_s=4.0,
+            text="",
+            score=0.5,
+        ),
+    ]
+    monkeypatch.setattr(cli_mod.search, "search_visual", lambda *_a, **_kw: fake_hits)
+    res = runner.invoke(app, ["search", "x", "--mode", "visual", "--db-path", str(db_path)])
+    assert res.exit_code == 0
+    assert ("a" * 117) + "..." in res.stdout
+    assert '""' not in res.stdout
+
+
+def test_info_unindexed_db_prints_none(tmp_path: Path) -> None:
+    from lance_video import store
+
+    db_path = tmp_path / "empty_db"
+    store.ensure_tables(store.connect(db_path))
+    result = runner.invoke(app, ["info", "--db-path", str(db_path)])
+    assert result.exit_code == 0
+    assert "(none)" in result.stdout
+
+
+def test_reindex_missing_db(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["reindex", "--db-path", str(tmp_path / "nope")])
+    assert result.exit_code == 2
+    assert "no database" in result.stderr
+
+
+def test_ui_command_forwards_args_to_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import lance_video.ui_app as ui_app
+
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(ui_app, "launch", lambda **kw: calls.append(kw))
+    db_path = tmp_path / "ui.db"
+    res = runner.invoke(
+        app,
+        ["ui", "--db-path", str(db_path), "--host", "0.0.0.0", "--port", "9000", "--device", "cpu"],
+    )
+    assert res.exit_code == 0, res.stdout
+    assert calls == [
+        {"db_path": db_path, "host": "0.0.0.0", "port": 9000, "device": "cpu", "share": False}
+    ]

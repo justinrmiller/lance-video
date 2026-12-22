@@ -5,11 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
-from video_lance import store
-from video_lance.config import Config, FrameSamplingConfig, SegmentationConfig
-from video_lance.models import Transcript, TranscriptWord
-from video_lance.stages import (
+from lance_video import store
+from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
+from lance_video.models import Transcript, TranscriptWord
+from lance_video.stages import (
     DEFAULT_STAGES,
     EmbedTextStage,
     EmbedVisionStage,
@@ -20,7 +19,8 @@ from video_lance.stages import (
     TranscribeStage,
     WriteStage,
 )
-from video_lance.transcribe import map_text_to_window
+from lance_video.transcribe import map_text_to_window
+from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 
 def _build_ctx(tmp_path: Path, fixture_video: Path) -> PipelineContext:
@@ -82,7 +82,7 @@ def test_probe_idempotency_flag_short_circuits_downstream(
     # Pre-populate the table with a matching video row.
     from datetime import UTC, datetime
 
-    from video_lance.store import VideoRow, upsert_video, video_id_for_path
+    from lance_video.store import VideoRow, upsert_video, video_id_for_path
 
     upsert_video(
         ctx.tables,
@@ -119,7 +119,7 @@ def test_force_overrides_idempotency(tmp_path: Path, fixture_video: Path) -> Non
 
     from datetime import UTC, datetime
 
-    from video_lance.store import VideoRow, upsert_video, video_id_for_path
+    from lance_video.store import VideoRow, upsert_video, video_id_for_path
 
     upsert_video(
         ctx.tables,
@@ -207,3 +207,70 @@ def ingest_root(tmp_path: Path, fixture_video: Path) -> Path:
     root.mkdir()
     shutil.copy(fixture_video, root / "vid.mp4")
     return root
+
+
+def test_embed_text_stage_rejects_vector_count_mismatch(
+    tmp_path: Path, fixture_video: Path
+) -> None:
+    import numpy as np
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ProbeStage().run(ctx)
+    TranscribeStage().run(ctx)
+    SegmentStage().run(ctx)
+
+    class _BadTextEmbedder:
+        model_name = "bad"
+
+        def encode_passages(self, _texts: list[str]) -> np.ndarray:
+            return np.zeros((1, 1024), dtype=np.float32)
+
+    ctx.text_embedder = _BadTextEmbedder()  # type: ignore[assignment]
+    with pytest.raises(RuntimeError, match="text embedder returned 1 vectors"):
+        EmbedTextStage().run(ctx)
+
+
+def test_embed_vision_stage_rejects_vector_count_mismatch(
+    tmp_path: Path, fixture_video: Path
+) -> None:
+    import numpy as np
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ProbeStage().run(ctx)
+    TranscribeStage().run(ctx)
+    SegmentStage().run(ctx)
+    FrameStage().run(ctx)
+
+    class _BadVisionEmbedder:
+        model_name = "bad"
+
+        def encode_images(self, _images: list[object]) -> np.ndarray:
+            return np.zeros((1, 1152), dtype=np.float32)
+
+    ctx.vision_embedder = _BadVisionEmbedder()  # type: ignore[assignment]
+    with pytest.raises(RuntimeError, match="vision embedder returned 1 vectors"):
+        EmbedVisionStage().run(ctx)
+
+
+def test_write_stage_relative_path_for_outside_root(tmp_path: Path, fixture_video: Path) -> None:
+    ctx = _build_ctx(tmp_path, fixture_video)
+    unrelated_root = tmp_path / "other"
+    unrelated_root.mkdir()
+    ctx.root = unrelated_root
+    for stage in DEFAULT_STAGES:
+        stage.run(ctx)
+    row = store.get_video(ctx.tables, store.video_id_for_path(fixture_video))
+    assert row is not None
+    assert row["relative_path"] == fixture_video.name
+
+
+def test_write_stage_relative_path_for_single_file_root(
+    tmp_path: Path, fixture_video: Path
+) -> None:
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ctx.root = fixture_video
+    for stage in DEFAULT_STAGES:
+        stage.run(ctx)
+    row = store.get_video(ctx.tables, store.video_id_for_path(fixture_video))
+    assert row is not None
+    assert row["relative_path"] == fixture_video.name

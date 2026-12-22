@@ -10,7 +10,7 @@ from typing import Any
 import lancedb
 import pyarrow as pa
 
-from video_lance.schema import (
+from lance_video.schema import (
     METADATA_TABLE,
     SEGMENTS_TABLE,
     TEXT_EMBED_DIM,
@@ -260,7 +260,7 @@ def get_videos_by_ids(tables: StoreTables, video_ids: Iterable[str]) -> dict[str
 
 # -- blob reads ---------------------------------------------------------------
 
-# Blob V1 columns (`clip_bytes`, `keyframe_jpeg`) round-trip through standard
+# Blob V2/V1 columns (`clip_bytes`, `keyframe_jpeg`) round-trip through standard
 # reads as descriptors, not raw bytes. To get bytes back we resolve the
 # segment to its row id, then ask the underlying lance dataset for the blob.
 
@@ -285,7 +285,10 @@ def read_segment_blob(tables: StoreTables, segment_id: str, column: str) -> byte
 
     ds = tables.segments.to_lance()
     blob_files = ds.take_blobs(column, ids=[row_ids[0]])
-    return bytes(blob_files[0].read())
+    blob = blob_files[0] if blob_files else None
+    if blob is None:
+        raise KeyError(f"segment {segment_id!r} has no {column!r} blob")
+    return bytes(blob.read())
 
 
 # -- metadata -----------------------------------------------------------------
@@ -372,6 +375,9 @@ def assert_or_set_embedding_models(
             f"refusing to ingest with {vision_embed_model!r}; re-ingest the whole "
             f"store with --force to switch models"
         )
+
+    if stored_text == text_embed_model and stored_vision == vision_embed_model:
+        return
 
     set_embedding_models(
         tables,

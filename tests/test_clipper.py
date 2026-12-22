@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from video_lance.clipper import (
+from lance_video.clipper import (
     _ACCURATE_SEEK_WINDOW,
     ClipError,
     _accurate_seek_args,
     extract_clip_bytes,
 )
-from video_lance.probe import get_meta
+from lance_video.probe import get_meta
 
 
 def _write_and_probe(tmp_path: Path, data: bytes, name: str = "clip.mp4") -> tuple[Path, object]:
@@ -72,3 +72,16 @@ def test_clip_bad_input_raises(tmp_path: Path) -> None:
     bogus.write_bytes(b"not a video")
     with pytest.raises(ClipError):
         extract_clip_bytes(bogus, 0.0, 1.0)
+
+
+def test_clip_negative_start_rejected(fixture_video: Path) -> None:
+    with pytest.raises(ValueError, match="start_s"):
+        extract_clip_bytes(fixture_video, -1.0, 2.0)
+
+
+def test_clip_missing_ffmpeg_raises(fixture_video: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lance_video import clipper as clipper_mod
+
+    monkeypatch.setattr(clipper_mod.shutil, "which", lambda _cmd: None)
+    with pytest.raises(ClipError, match="ffmpeg not found"):
+        extract_clip_bytes(fixture_video, 0.0, 1.0)

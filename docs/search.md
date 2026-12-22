@@ -49,7 +49,7 @@ untouched in `components`.
 ## SQL filters
 
 Every search accepts an optional `sql_filter` — a raw LanceDB `WHERE` expression
-(e.g. `duration_s > 60`, `idx >= 3`) applied to the segment search before
+(e.g. `start_s >= 60`, `idx >= 3`) applied to the segment search before
 fusion. It's passed straight through, so it's a power-user feature scoped to
 your own store.
 
@@ -88,6 +88,6 @@ drop and rebuild all three.
 
 ## `db_info`
 
-`db_info` powers `video-lance info` and the UI's Database tab: DB path, video and
+`db_info` powers `lance-video info` and the UI's Database tab: DB path, video and
 segment counts, the persisted embedding-model identifiers, and a label per
 segment-table index (`"name on columns"`).

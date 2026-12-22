@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 from typing import Any, Protocol
 
-from video_lance.models import Transcript, TranscriptWord
+from lance_video.models import Transcript, TranscriptWord
 
 
 class _WhisperWord(Protocol):
@@ -18,7 +18,7 @@ class _WhisperSegment(Protocol):
 
 
 def _load_model(model_name: str, device: str, compute_type: str) -> Any:
-    # Imported lazily so importing video_lance.transcribe doesn't drag faster-whisper into every
+    # Imported lazily so importing lance_video.transcribe doesn't drag faster-whisper into every
     # process (the CLI and UI both import the package; model load cost is unwanted at import time).
     from faster_whisper import WhisperModel
 
@@ -92,13 +92,17 @@ def get_transcriber(
     Calls with the same (model_name, device, compute_type) tuple return the
     same instance; the underlying model is loaded exactly once.
     """
-    key = (model_name, device, compute_type)
+    # faster-whisper / CTranslate2 supports "cpu", "cuda", and "auto" — not
+    # Apple's "mps". Fall back to "cpu" so callers passing a resolved torch
+    # device (e.g. `ui_app.build_context` on Apple Silicon) don't crash.
+    resolved_device = "cpu" if device == "mps" else device
+    key = (model_name, resolved_device, compute_type)
     with _cache_lock:
         existing = _cache.get(key)
         if existing is not None:
             return existing
-        model = _load_model(model_name, device, compute_type)
-        transcriber = WhisperTranscriber(model_name, device, compute_type, model)
+        model = _load_model(model_name, resolved_device, compute_type)
+        transcriber = WhisperTranscriber(model_name, resolved_device, compute_type, model)
         _cache[key] = transcriber
         return transcriber
 

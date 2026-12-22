@@ -1,26 +1,26 @@
-"""Gradio web UI for video-lance.
+"""Gradio web UI for lance-video.
 
 Run via the CLI:
 
-    uv run video-lance ui --db-path ./video-lance.db
+    uv run lance-video ui --db-path ./lance-video.db
 
 …or directly:
 
-    uv run python -m video_lance.ui_app
+    uv run python -m lance_video.ui_app
 
 Design notes
 ------------
 The pure-function entrypoints (`run_search`, `play_clip`, `build_context`)
 are exposed at module level so they're unit-testable *without* spinning up
-Gradio. `build_app` and `launch` import Gradio lazily — they're only called
-from the CLI and from the module's `__main__` entrypoint.
+a Gradio server. `gradio` itself is imported at module top so event handler
+type annotations like `gr.SelectData` stay resolvable (the CLI lazy-imports
+`ui_app.launch` instead).
 """
 
 from __future__ import annotations
 
 import logging
 import tempfile
-import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,26 +29,26 @@ from typing import Any
 import gradio as gr
 from PIL import Image
 
-from video_lance import discovery, pipeline, store
-from video_lance import search as search_mod
-from video_lance.config import (
+from lance_video import discovery, pipeline, store
+from lance_video import search as search_mod
+from lance_video.config import (
     DEFAULT_INCLUDE,
     Config,
     FrameSamplingConfig,
     SegmentationConfig,
 )
-from video_lance.device import resolve_device
-from video_lance.embed_text import (
+from lance_video.device import resolve_device
+from lance_video.embed_text import (
     DEFAULT_TEXT_MODEL,
     E5Embedder,
     get_text_embedder,
 )
-from video_lance.embed_vision import (
+from lance_video.embed_vision import (
     DEFAULT_VISION_MODEL,
     SigLIPEmbedder,
     get_vision_embedder,
 )
-from video_lance.transcribe import WhisperTranscriber, get_transcriber
+from lance_video.transcribe import WhisperTranscriber, get_transcriber
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +235,7 @@ def play_clip(
 ) -> str | None:
     """Resolve a results-table row click to a playable MP4 path.
 
-    Reads the segment's `clip_bytes` Blob V1 column out of LanceDB, writes
+    Reads the segment's `clip_bytes` Blob V2/V1 column out of LanceDB, writes
     it to a tempfile (Gradio's `gr.Video` wants a path), and returns the
     path. Returns `None` if the index is out of range or the segment has no
     clip stored.
@@ -280,7 +280,9 @@ def list_videos(tables: store.StoreTables) -> list[dict[str, Any]]:
     """All rows from the `videos` table, augmented with each video's segment
     count. Used by the Database tab's top dataframe."""
     n_videos = int(tables.videos.count_rows())
-    rows = tables.videos.search().limit(max(n_videos, 1)).to_arrow().to_pylist()
+    if n_videos == 0:
+        return []
+    rows = tables.videos.search().limit(n_videos).to_arrow().to_pylist()
     out: list[dict[str, Any]] = []
     for r in rows:
         n_segs = store.count_segments_for_video(tables, str(r["video_id"]))
@@ -298,6 +300,7 @@ def list_videos(tables: store.StoreTables) -> list[dict[str, Any]]:
                 "segments": n_segs,
             }
         )
+    out.sort(key=lambda r: (r["relative_path"], r["video_id"]))
     return out
 
 
@@ -395,10 +398,13 @@ def discover_for_table(
             size = path.stat().st_size
         except OSError:
             size = 0
-        try:
-            rel = str(path.relative_to(base))
-        except ValueError:
+        if base.is_file():
             rel = path.name
+        else:
+            try:
+                rel = str(path.relative_to(base))
+            except ValueError:
+                rel = path.name
         out.append(
             {
                 "name": path.name,
@@ -422,6 +428,8 @@ def _build_ingest_config(
     whisper_model: str,
     text_model: str,
     vision_model: str,
+    include: tuple[str, ...] = DEFAULT_INCLUDE,
+    exclude: tuple[str, ...] = (),
 ) -> Config:
     return Config(
         segmentation=SegmentationConfig(
@@ -439,6 +447,8 @@ def _build_ingest_config(
         text_embed_model=text_model,
         vision_embed_model=vision_model,
         device=device,
+        include=include,
+        exclude=exclude,
     )
 
 
@@ -453,6 +463,8 @@ def run_ingest_streaming(
     frame_position: float = 0.5,
     frame_jpeg_quality: int = 85,
     frame_max_long_edge: int = 512,
+    include: tuple[str, ...] = DEFAULT_INCLUDE,
+    exclude: tuple[str, ...] = (),
     force: bool = False,
 ) -> Iterator[tuple[float, str]]:
     """Yield `(progress_fraction, log_text)` after each video.
@@ -477,19 +489,25 @@ def run_ingest_streaming(
         yield 1.0, f"path does not exist: {root}"
         return
 
-    cfg = _build_ingest_config(
-        segment_seconds=segment_seconds,
-        overlap_seconds=overlap_seconds,
-        merge_short_tail=merge_short_tail,
-        sentence_snap_tolerance=sentence_snap_tolerance,
-        frame_position=frame_position,
-        frame_jpeg_quality=frame_jpeg_quality,
-        frame_max_long_edge=frame_max_long_edge,
-        device=ctx.device,
-        whisper_model=ctx.whisper_model,
-        text_model=ctx.text_embedder.model_name,
-        vision_model=ctx.vision_embedder.model_name,
-    )
+    try:
+        cfg = _build_ingest_config(
+            segment_seconds=segment_seconds,
+            overlap_seconds=overlap_seconds,
+            merge_short_tail=merge_short_tail,
+            sentence_snap_tolerance=sentence_snap_tolerance,
+            frame_position=frame_position,
+            frame_jpeg_quality=frame_jpeg_quality,
+            frame_max_long_edge=frame_max_long_edge,
+            device=ctx.device,
+            whisper_model=ctx.whisper_model,
+            text_model=ctx.text_embedder.model_name,
+            vision_model=ctx.vision_embedder.model_name,
+            include=include,
+            exclude=exclude,
+        )
+    except ValueError as exc:
+        yield 1.0, f"invalid config: {exc}"
+        return
 
     paths = discovery.walk(root, include=cfg.include, exclude=cfg.exclude)
     if not paths:
@@ -554,7 +572,7 @@ def run_ingest_streaming(
     yield 1.0, "\n".join(log)
 
 
-# -- Gradio app (lazy import) -------------------------------------------------
+# -- Gradio app ---------------------------------------------------------------
 
 
 def build_app(ctx: AppContext) -> Any:
@@ -637,6 +655,8 @@ def build_app(ctx: AppContext) -> Any:
 
     def _on_ingest(
         root: str,
+        include: str,
+        exclude: str,
         segment_seconds: float,
         overlap_seconds: float,
         merge_short_tail: bool,
@@ -649,6 +669,8 @@ def build_app(ctx: AppContext) -> Any:
         if not root:
             yield 1.0, "no path provided"
             return
+        inc = tuple(p.strip() for p in include.split(",") if p.strip()) or DEFAULT_INCLUDE
+        exc = tuple(p.strip() for p in exclude.split(",") if p.strip())
         yield from run_ingest_streaming(
             ctx,
             Path(root),
@@ -659,14 +681,16 @@ def build_app(ctx: AppContext) -> Any:
             frame_position=frame_position,
             frame_jpeg_quality=frame_jpeg_quality,
             frame_max_long_edge=frame_max_long_edge,
+            include=inc,
+            exclude=exc,
             force=force,
         )
 
     # Theme and css moved from Blocks() to launch() in Gradio 6.x — see `launch`,
     # which hides the footer there.
-    with gr.Blocks(title="video-lance") as demo:
+    with gr.Blocks(title="lance-video") as demo:
         gr.Markdown(
-            f"# 🎞️ video-lance\n"
+            f"# 🎞️ lance-video\n"
             f"_{n_videos} video(s), {n_segments} segments at app start — "
             f"LanceDB search at runtime, ingest available via the Ingest tab._"
         )
@@ -708,7 +732,7 @@ def build_app(ctx: AppContext) -> Any:
                         )
                         filter_in = gr.Textbox(
                             label="SQL filter (optional)",
-                            placeholder="duration_s > 60",
+                            placeholder="start_s >= 60",
                         )
                         search_btn = gr.Button("Search", variant="primary")
                     with gr.Column(scale=3):
@@ -838,6 +862,8 @@ def build_app(ctx: AppContext) -> Any:
                     fn=_on_ingest,
                     inputs=[
                         ingest_root,
+                        include_in,
+                        exclude_in,
                         segment_seconds_in,
                         overlap_seconds_in,
                         merge_short_tail_in,
@@ -914,15 +940,6 @@ def launch(
     share: bool = False,
 ) -> None:
     """Build the context, build the Gradio app, and start the server."""
-    # Gradio 6.19 still references Starlette's `HTTP_422_UNPROCESSABLE_ENTITY`
-    # (renamed to `..._CONTENT` in newer Starlette), which warns on every queue
-    # request. Silence just that message until Gradio catches up; unrelated
-    # warnings are unaffected.
-    warnings.filterwarnings(
-        "ignore",
-        message="'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated",
-    )
-
     ctx = build_context(db_path, device=device)
     demo = build_app(ctx)
     demo.launch(
@@ -937,4 +954,4 @@ def launch(
 
 
 if __name__ == "__main__":  # pragma: no cover - convenience entrypoint
-    launch(Path("./video-lance.db"))
+    launch(Path("./lance-video.db"))

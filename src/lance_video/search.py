@@ -7,11 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from lancedb.index import FTS, IvfFlat, IvfPq
 from PIL import Image
 
-from video_lance import store
-from video_lance.embed_text import E5Embedder
-from video_lance.embed_vision import SigLIPEmbedder
+from lance_video import store
+from lance_video.embed_text import E5Embedder
+from lance_video.embed_vision import SigLIPEmbedder
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ def _vector_search(
     limit: int,
     sql_filter: str | None,
 ) -> list[dict[str, Any]]:
-    builder = table.search(qvec.astype(np.float32), vector_column_name=column)
+    builder = table.search(qvec.astype(np.float32), vector_column_name=column).metric("cosine")
     if sql_filter:
         builder = builder.where(sql_filter)
     rows: list[dict[str, Any]] = builder.limit(limit).to_arrow().to_pylist()
@@ -370,7 +371,7 @@ def ensure_indexes(tables: store.StoreTables, *, replace: bool = False) -> Index
         fts_status = "exists"
     else:
         try:
-            segments.create_fts_index("text", replace=replace, name=FTS_INDEX_NAME)
+            segments.create_index("text", config=FTS(), replace=replace, name=FTS_INDEX_NAME)
             fts_status = "ok"
         except Exception as exc:  # noqa: BLE001
             fts_status = f"skipped: {exc}"
@@ -379,7 +380,11 @@ def ensure_indexes(tables: store.StoreTables, *, replace: bool = False) -> Index
     n = segments.count_rows()
     # IVF_FLAT for small N, IVF_PQ for large; num_partitions = max(2, sqrt(n)).
     num_partitions = max(2, int(math.sqrt(max(n, 1))))
-    index_type = "IVF_FLAT" if n < 100_000 else "IVF_PQ"
+    vec_config = (
+        IvfFlat(distance_type="cosine", num_partitions=num_partitions)
+        if n < 100_000
+        else IvfPq(distance_type="cosine", num_partitions=num_partitions)
+    )
 
     def _build_vec_index(column: str, index_name: str) -> str:
         if index_name in existing and not replace:
@@ -388,10 +393,8 @@ def ensure_indexes(tables: store.StoreTables, *, replace: bool = False) -> Index
             return f"skipped (need >= {_MIN_VECTOR_INDEX_ROWS} rows; have {n})"
         try:
             segments.create_index(
-                metric="cosine",
-                vector_column_name=column,
-                num_partitions=num_partitions,
-                index_type=index_type,
+                column,
+                config=vec_config,
                 replace=replace,
                 name=index_name,
             )

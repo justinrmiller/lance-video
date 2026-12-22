@@ -5,8 +5,8 @@ from typing import Any
 
 import numpy as np
 
-from video_lance.device import resolve_device
-from video_lance.schema import TEXT_EMBED_DIM
+from lance_video.device import resolve_device
+from lance_video.schema import TEXT_EMBED_DIM
 
 __all__ = [
     "DEFAULT_E5_TASK",
@@ -22,7 +22,7 @@ DEFAULT_E5_TASK = "Given a web search query, retrieve relevant passages that ans
 
 def _load_text_model(model_name: str, device: str) -> Any:
     # Lazy import: sentence-transformers pulls torch + transformers, and we don't want every
-    # import of video_lance to drag those in.
+    # import of lance_video to drag those in.
     from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(model_name, device=device)

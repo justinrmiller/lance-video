@@ -1,10 +1,10 @@
-# video-lance
+# lance-video
 
 A Python pipeline that indexes a directory of videos into a LanceDB store with multi-modal embeddings, plus a Gradio UI for searching it.
 
 ```mermaid
 flowchart TD
-    subgraph ingest["uv run video-lance ingest ./videos"]
+    subgraph ingest["uv run lance-video ingest ./videos"]
         direction TB
         A[ffprobe] --> B[faster-whisper transcribe]
         B --> C["segmenter<br/>overlapping windows"]
@@ -15,9 +15,9 @@ flowchart TD
 
     E --> DB
     F --> DB
-    DB[("./video-lance.db<br/>videos · segments · _metadata<br/>Blob V1: clip_bytes + keyframe_jpeg<br/>local dir or s3://…")]
+    DB[("./lance-video.db<br/>videos · segments · _metadata<br/>Blob V2/V1: clip_bytes + keyframe_jpeg<br/>local dir or s3://…")]
 
-    subgraph search["uv run video-lance ui / search"]
+    subgraph search["uv run lance-video ui / search"]
         direction TB
         Q1["text query — text mode"] --> EN1[e5 encode_query]
         Q2["text query — visual / multi"] --> EN2[SigLIP encode_text]
@@ -26,7 +26,7 @@ flowchart TD
         EN2 --> RANK
         EN3 --> RANK
         RANK --> TBL["results table<br/>score · path · time · text"]
-        TBL --> PLAY["click row → inline clip playback<br/>clip_bytes Blob V1 read"]
+        TBL --> PLAY["click row → inline clip playback<br/>clip_bytes Blob V2/V1 read"]
     end
 
     DB --> RANK
@@ -39,16 +39,16 @@ flowchart TD
 | 1 | Scaffold, `models.py`, `config.py`, `segmenter.py` | ✅ done |
 | 2 | `probe.py`, `transcribe.py`, `clipper.py`, `frames.py`, fixture video | ✅ done |
 | 3 | `embed_text.py` (e5-instruct), `embed_vision.py` (SigLIP 2), device autodetect | ✅ done |
-| 4 | PyArrow schemas, LanceDB store with blob columns (Blob V1) | ✅ done |
-| 5 | Stage protocol, pipeline orchestration, `video-lance ingest` CLI | ✅ done |
+| 4 | PyArrow schemas, LanceDB store with blob columns (Blob V2/V1) | ✅ done |
+| 5 | Stage protocol, pipeline orchestration, `lance-video ingest` CLI | ✅ done |
 | 6 | Search (text / visual / multi), `info`, `reindex` | ✅ done |
-| 7 | Gradio UI (`video-lance ui`) | ✅ done |
+| 7 | Gradio UI (`lance-video ui`) | ✅ done |
 
 ## Documentation
 
 Detailed reference docs live in [`docs/`](docs/README.md):
 
-- [architecture.md](docs/architecture.md) — module map, data model, Blob V1 storage, models/devices, config.
+- [architecture.md](docs/architecture.md) — module map, data model, Blob V2/V1 storage, models/devices, config.
 - [pipeline.md](docs/pipeline.md) — the eight ingest stages, idempotency, accurate clip/frame seeking, the embedding-model guard.
 - [search.md](docs/search.md) — the three modes, RRF fusion, score normalization, indexing.
 - [cli-and-ui.md](docs/cli-and-ui.md) — full CLI flag reference and the Gradio tabs.
@@ -58,7 +58,7 @@ Detailed reference docs live in [`docs/`](docs/README.md):
 
 ## Requirements
 
-- **Python 3.12+**
+- **Python 3.14+**
 - **ffmpeg + ffprobe** on `PATH` (`brew install ffmpeg` on macOS)
 - **[uv](https://docs.astral.sh/uv/)** for environment management
 - Optional: GPU (CUDA / MPS) — pipeline auto-detects, falls back to CPU
@@ -69,15 +69,15 @@ Detailed reference docs live in [`docs/`](docs/README.md):
 git clone <this repo>
 cd lance-video
 uv sync
-uv run pytest -v     # 240 passed, 6 skipped, ~30s
+uv run pytest -v     # 284 passed, 6 skipped
 ```
 
 ### Ingest
 
 ```bash
-uv run video-lance ingest ./videos \
+uv run lance-video ingest ./videos \
     --segment-seconds 30 \
-    --db-path ./video-lance.db
+    --db-path ./lance-video.db
 ```
 
 First run downloads Whisper + e5-instruct + SigLIP 2 weights to `~/.cache/huggingface` (~5–6 GB).
@@ -85,18 +85,18 @@ First run downloads Whisper + e5-instruct + SigLIP 2 weights to `~/.cache/huggin
 ### Search from the CLI
 
 ```bash
-uv run video-lance search "artificial intelligence" --mode text  --limit 5
-uv run video-lance search "a person at a desk"      --mode visual --limit 5
-uv run video-lance search --image ./query.jpg --mode visual
-uv run video-lance search "computer chronicles"     --mode multi  --visual-weight 0.4
-uv run video-lance info
-uv run video-lance reindex
+uv run lance-video search "artificial intelligence" --mode text  --limit 5
+uv run lance-video search "a person at a desk"      --mode visual --limit 5
+uv run lance-video search --image ./query.jpg --mode visual
+uv run lance-video search "computer chronicles"     --mode multi  --visual-weight 0.4
+uv run lance-video info
+uv run lance-video reindex
 ```
 
 ### Search from the web UI
 
 ```bash
-uv run video-lance ui --db-path ./video-lance.db
+uv run lance-video ui --db-path ./lance-video.db
 # open http://127.0.0.1:7860
 ```
 
@@ -106,7 +106,7 @@ The UI is a Gradio Blocks app with three tabs:
 - **Free-form text query** — no menu, no pre-computed vectors. Each query is encoded server-side on click.
 - **Mode switcher** — `text` (e5 + FTS hybrid), `visual` (SigLIP 2 cross-modal), `multi` (RRF blend of both).
 - **Image upload** — drop in any image; SigLIP 2 encodes it and searches against `visual_embedding`.
-- **SQL filter** — pass a `WHERE` expression like `duration_s > 60` straight to LanceDB.
+- **SQL filter** — pass a `WHERE` expression like `start_s >= 60` straight to LanceDB.
 - **Results table** — a `gr.Dataframe` of hits (`# · score · path · time · text`), rendered above the video player.
 - **Inline clip playback** — click a row; the segment's `clip_bytes` blob column is read out, written to a tempfile, and fed to the `<video>` player with autoplay.
 
@@ -120,17 +120,17 @@ The UI is a Gradio Blocks app with three tabs:
 - Top: stats Markdown (row counts, persisted embedding model identifiers, every index on the segments table).
 - Middle: videos dataframe; click a row to populate the segments dataframe below it.
 - Danger zone (collapsed accordion): delete the selected video + its segments, gated by an "I understand…" checkbox.
-- **Rebuild indexes** button = `video-lance reindex` (drops + creates FTS + IVF on both embedding columns).
+- **Rebuild indexes** button = `lance-video reindex` (drops + creates FTS + IVF on both embedding columns).
 
 ## Repository layout
 
 ```
-video-lance/
+lance-video/
 ├── pyproject.toml
 ├── CLAUDE.md                      # condensed agent-oriented project guide
 ├── docs/                          # detailed reference docs (architecture, pipeline, search, cli-and-ui, development)
 ├── scripts/demo.sh                # one-shot ingest + search demo (CLI only)
-├── src/video_lance/
+├── src/lance_video/
 │   ├── config.py                  # SegmentationConfig, FrameSamplingConfig, Config
 │   ├── models.py                  # TranscriptWord, Transcript, VideoMeta
 │   ├── device.py                  # autodetect_device / resolve_device
@@ -142,14 +142,14 @@ video-lance/
 │   ├── embed_text.py              # e5-instruct (1024-d, L2-normalized)
 │   ├── embed_vision.py            # SigLIP 2 (1152-d, L2-normalized, cross-modal)
 │   ├── discovery.py               # walk dir, filter by include/exclude globs
-│   ├── schema.py                  # PyArrow schemas + dim constants + blob tags (Blob V1)
+│   ├── schema.py                  # PyArrow schemas + dim constants + blob tags (Blob V2/V1)
 │   ├── store.py                   # LanceDB connect / upsert / blob reads
 │   ├── stages.py                  # Stage protocol + 8 concrete stages
 │   ├── pipeline.py                # process_video / process_directory
 │   ├── search.py                  # text / visual / multi + ensure_indexes + db_info
 │   ├── ui_app.py                  # Gradio Blocks app + run_search / play_clip
 │   └── cli.py                     # typer: ingest / search / info / reindex / ui
-└── tests/                         # 240 tests (+ 6 opt-in integration tests)
+└── tests/                         # 284 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -157,7 +157,7 @@ video-lance/
 
 ## How the UI actually works
 
-`run_search(ctx, query, mode, image, limit, sql_filter, visual_weight)` and `play_clip(ctx, raw_hits, selected_index)` are plain Python functions on `src/video_lance/ui_app.py`. They're independently unit-tested (`tests/test_ui_app.py`). Gradio is just the I/O layer:
+`run_search(ctx, query, mode, image, limit, sql_filter, visual_weight)` and `play_clip(ctx, raw_hits, selected_index)` are plain Python functions on `src/lance_video/ui_app.py`. They're independently unit-tested (`tests/test_ui_app.py`). Gradio is just the I/O layer:
 
 - Submit / `Search` button → `run_search` → returns `(table_rows, raw_hits)` (the raw hits are stashed in a `gr.State`).
 - `results_table.select` → `play_clip` reads the selected segment's `clip_bytes` blob and returns a tempfile path to the `gr.Video` component.
@@ -167,20 +167,20 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                            # 240 passed, 6 skipped
+uv run pytest -v                            # 284 passed, 6 skipped
 uv run ruff check src tests                 # lint
 uv run ruff format --check src tests scripts  # formatting gate
 uv run ty check                             # static type check (Astral's `ty`)
 
-# Coverage (branch + missing lines; baseline ~89% across the package).
+# Coverage (branch + missing lines; baseline ~96%, CI enforces >= 90%).
 uv run pytest --cov                         # terminal report
 uv run pytest --cov --cov-report=html       # writes htmlcov/index.html
 
 # Opt-in: hits the real model weights (~6 GB downloads on first run).
-VL_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
+LV_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
 ```
 
-Coverage is configured in `pyproject.toml` (`[tool.coverage.run]` / `[tool.coverage.report]`). `source = ["src/video_lance"]`, branch coverage on, and the usual sentinel lines (`if TYPE_CHECKING:`, `raise NotImplementedError`, `if __name__ == .__main__.:`, `pragma: no cover`) are excluded. The Gradio `build_app` / `launch` paths and the optional CUDA / MPS branches in `device.py` are the main uncovered regions — those need real hardware or a live server to exercise.
+Coverage is configured in `pyproject.toml` (`[tool.coverage.run]` / `[tool.coverage.report]`). `source = ["src/lance_video"]`, branch coverage on, and the usual sentinel lines (`if TYPE_CHECKING:`, `raise NotImplementedError`, `if __name__ == .__main__.:`, `pragma: no cover`) are excluded. CI enforces `--cov-fail-under=90`. The main remaining uncovered regions are the Gradio event-handler closures inside `ui_app.build_app` and the lazy real-model loaders covered only under `LV_INTEGRATION=1`.
 
 ### pre-commit
 

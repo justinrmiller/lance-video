@@ -6,15 +6,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
-from video_lance import store
-from video_lance.config import (
+from lance_video import store
+from lance_video.config import (
     Config,
     FrameSamplingConfig,
     SegmentationConfig,
 )
-from video_lance.pipeline import process_directory, process_video
-from video_lance.schema import TEXT_EMBED_DIM, VISION_EMBED_DIM
+from lance_video.pipeline import process_directory, process_video
+from lance_video.schema import TEXT_EMBED_DIM, VISION_EMBED_DIM
+from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 
 @pytest.fixture
@@ -319,7 +319,7 @@ def test_search_text_after_ingest_uses_fts_leg(ingest_root: Path, tmp_path: Path
     """End-to-end: after `process_directory`, `search_text` should return
     hits that record an `fts` component (the RRF blend of vector + FTS), not
     fall back to vector-only with the warning the user reported."""
-    from video_lance.search import search_text
+    from lance_video.search import search_text
 
     cfg = _build_config(tmp_path, segment_seconds=2.0)
     db = store.connect(cfg.db_path)

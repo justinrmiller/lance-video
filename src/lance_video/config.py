@@ -57,7 +57,7 @@ class Config(BaseModel):
     vision_embed_model: str = "google/siglip2-so400m-patch14-384"
 
     device: str = "auto"
-    db_path: Path = Path("./video-lance.db")
+    db_path: Path = Path("./lance-video.db")
 
     include: tuple[str, ...] = DEFAULT_INCLUDE
     exclude: tuple[str, ...] = ()

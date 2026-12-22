@@ -6,14 +6,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from tests.fixtures.make_fixture import COLOR_RGB, color_at
-from video_lance.config import FrameSamplingConfig
-from video_lance.frames import (
+from lance_video.config import FrameSamplingConfig
+from lance_video.frames import (
     _ACCURATE_SEEK_WINDOW,
     FrameExtractError,
     _seek_args,
     extract_keyframe,
 )
+from tests.fixtures.make_fixture import COLOR_RGB, color_at
 
 
 def _center_pixel(image: Image.Image) -> tuple[int, int, int]:
@@ -105,3 +105,11 @@ def test_frame_bad_video_raises(tmp_path: Path) -> None:
     bogus.write_bytes(b"not a video")
     with pytest.raises(FrameExtractError):
         extract_keyframe(bogus, 0.5, FrameSamplingConfig())
+
+
+def test_frame_missing_ffmpeg_raises(fixture_video: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lance_video import frames as frames_mod
+
+    monkeypatch.setattr(frames_mod.shutil, "which", lambda _cmd: None)
+    with pytest.raises(FrameExtractError, match="ffmpeg not found"):
+        extract_keyframe(fixture_video, 0.5, FrameSamplingConfig())

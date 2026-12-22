@@ -2,8 +2,8 @@
 
 ## CLI
 
-The entry point is `video-lance` (Typer app in `cli.py`); run any command with
-`uv run video-lance <command>`. Five commands: `ingest`, `search`, `info`,
+The entry point is `lance-video` (Typer app in `cli.py`); run any command with
+`uv run lance-video <command>`. Five commands: `ingest`, `search`, `info`,
 `reindex`, `ui`.
 
 ### `ingest`
@@ -11,7 +11,7 @@ The entry point is `video-lance` (Typer app in `cli.py`); run any command with
 Index a directory (or a single video) into the store.
 
 ```bash
-uv run video-lance ingest ./videos --segment-seconds 30 --db-path ./video-lance.db
+uv run lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db
 ```
 
 | Flag | Default | Notes |
@@ -30,7 +30,7 @@ uv run video-lance ingest ./videos --segment-seconds 30 --db-path ./video-lance.
 | `--whisper-model` | `small.en` | faster-whisper checkpoint. |
 | `--text-embed-model` | e5-instruct | Must match the store's model unless `--force`. |
 | `--vision-embed-model` | siglip2-so400m | Must match the store's model unless `--force`. |
-| `--db-path` | `./video-lance.db` | LanceDB location (local dir or `s3://…`). |
+| `--db-path` | `./lance-video.db` | LanceDB location (local dir or `s3://…`). |
 | `--include` | `*.mp4,*.mkv,*.mov,*.webm` | Comma-separated include globs. |
 | `--exclude` | (none) | Comma-separated exclude globs. |
 | `--force` | off | Re-ingest even if already indexed; also allows switching embedding models. |
@@ -42,10 +42,10 @@ model mismatch).
 ### `search`
 
 ```bash
-uv run video-lance search "artificial intelligence" --mode text  --limit 5
-uv run video-lance search "a person at a desk"       --mode visual
-uv run video-lance search --image ./query.jpg        --mode visual
-uv run video-lance search "computer chronicles"      --mode multi --visual-weight 0.4
+uv run lance-video search "artificial intelligence" --mode text  --limit 5
+uv run lance-video search "a person at a desk"       --mode visual
+uv run lance-video search --image ./query.jpg        --mode visual
+uv run lance-video search "computer chronicles"      --mode multi --visual-weight 0.4
 ```
 
 | Flag | Default | Notes |
@@ -56,7 +56,7 @@ uv run video-lance search "computer chronicles"      --mode multi --visual-weigh
 | `--limit` | `10` | Max hits. |
 | `--visual-weight` | `0.4` | `multi` only; weight on the SigLIP leg, in `[0, 1]`. |
 | `--filter` | — | Raw SQL `WHERE` applied before fusion. |
-| `--db-path` | `./video-lance.db` | Must exist. |
+| `--db-path` | `./lance-video.db` | Must exist. |
 | `--device` | `auto` | Device for query encoding. |
 | `--text-embed-model` / `--vision-embed-model` | store's, then default | Override the encoder used for the query. |
 
@@ -79,7 +79,7 @@ Launches the Gradio app.
 
 | Flag | Default |
 |---|---|
-| `--db-path` | `./video-lance.db` |
+| `--db-path` | `./lance-video.db` |
 | `--host` | `127.0.0.1` |
 | `--port` | `7860` |
 | `--device` | `auto` |

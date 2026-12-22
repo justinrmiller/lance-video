@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from video_lance.models import TranscriptWord
+from lance_video.models import TranscriptWord
 
 
 def test_transcript_word_basic() -> None:

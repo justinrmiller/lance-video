@@ -6,14 +6,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from video_lance.schema import (
+from lance_video.schema import (
     METADATA_TABLE,
     SEGMENTS_TABLE,
     TEXT_EMBED_DIM,
     VIDEOS_TABLE,
     VISION_EMBED_DIM,
 )
-from video_lance.store import (
+from lance_video.store import (
     EmbeddingModelMismatch,
     SegmentRow,
     VideoRow,
@@ -374,3 +374,47 @@ def test_read_segment_blob_rejects_non_blob_column(tmp_path: Path) -> None:
     tables = ensure_tables(connect(tmp_path / "db"))
     with pytest.raises(ValueError):
         read_segment_blob(tables, "any:000000", "text")
+
+
+def test_set_metadata_empty_is_noop(tmp_path: Path) -> None:
+    tables = ensure_tables(connect(tmp_path / "db"))
+    v_before = tables.metadata.version
+    set_metadata(tables, {})
+    assert tables.metadata.version == v_before
+    assert get_metadata(tables) == {}
+
+
+def test_read_segment_blob_missing_or_none_blob_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = ensure_tables(connect(tmp_path / "db"))
+    rng = np.random.default_rng(11)
+    row = _make_segment_row("eeee5555eeee5555", 0, rng)
+    upsert_segments(tables, [row])
+
+    orig_to_lance = tables.segments.to_lance
+
+    class _FakeDS:
+        def __init__(self, result: list[object]) -> None:
+            self._result = result
+
+        def take_blobs(self, _col: str, *, ids: list[int]) -> list[object]:
+            return self._result
+
+    monkeypatch.setattr(tables.segments, "to_lance", lambda: _FakeDS([None]))
+    with pytest.raises(KeyError, match="has no 'clip_bytes' blob"):
+        read_segment_blob(tables, row.segment_id, "clip_bytes")
+
+    monkeypatch.setattr(tables.segments, "to_lance", lambda: _FakeDS([]))
+    with pytest.raises(KeyError, match="has no 'clip_bytes' blob"):
+        read_segment_blob(tables, row.segment_id, "clip_bytes")
+
+    monkeypatch.setattr(tables.segments, "to_lance", orig_to_lance)
+
+
+def test_assert_or_set_matching_models_skips_rewrite(tmp_path: Path) -> None:
+    tables = ensure_tables(connect(tmp_path / "db"))
+    set_embedding_models(tables, text_embed_model="text-a", vision_embed_model="vis-a")
+    v_before = tables.metadata.version
+    assert_or_set_embedding_models(tables, text_embed_model="text-a", vision_embed_model="vis-a")
+    assert tables.metadata.version == v_before

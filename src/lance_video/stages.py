@@ -8,13 +8,13 @@ from typing import Protocol
 import numpy as np
 from PIL import Image
 
-from video_lance import clipper, frames, probe
-from video_lance.config import Config
-from video_lance.embed_text import E5Embedder
-from video_lance.embed_vision import SigLIPEmbedder
-from video_lance.models import Transcript, VideoMeta
-from video_lance.segmenter import compute_segments
-from video_lance.store import (
+from lance_video import clipper, frames, probe
+from lance_video.config import Config
+from lance_video.embed_text import E5Embedder
+from lance_video.embed_vision import SigLIPEmbedder
+from lance_video.models import Transcript, VideoMeta
+from lance_video.segmenter import compute_segments
+from lance_video.store import (
     SegmentRow,
     StoreTables,
     VideoRow,
@@ -24,7 +24,7 @@ from video_lance.store import (
     upsert_video,
     video_id_for_path,
 )
-from video_lance.transcribe import WhisperTranscriber, map_text_to_window
+from lance_video.transcribe import WhisperTranscriber, map_text_to_window
 
 
 @dataclass
@@ -253,10 +253,14 @@ class WriteStage:
 
         vid = video_id_for_path(ctx.path)
         absolute = ctx.path.resolve()
-        try:
-            relative = absolute.relative_to(ctx.root.resolve())
-        except ValueError:
+        root_resolved = ctx.root.resolve()
+        if root_resolved.is_file():
             relative = Path(ctx.path.name)
+        else:
+            try:
+                relative = absolute.relative_to(root_resolved)
+            except ValueError:
+                relative = Path(ctx.path.name)
 
         video_row = VideoRow(
             video_id=vid,
