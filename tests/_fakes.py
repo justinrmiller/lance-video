@@ -131,7 +131,7 @@ class _FakeWhisperModel:
 
     def transcribe(
         self,
-        path: str,
+        audio: Any,
         **_kwargs: Any,
     ) -> tuple[list[_FakeWhisperSegment], _FakeWhisperInfo]:
         sentences = ["red.", "green.", "blue.", "yellow.", "magenta."]

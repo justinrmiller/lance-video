@@ -85,3 +85,168 @@ def test_clip_missing_ffmpeg_raises(fixture_video: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(clipper_mod.shutil, "which", lambda _cmd: None)
     with pytest.raises(ClipError, match="ffmpeg not found"):
         extract_clip_bytes(fixture_video, 0.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("start_s", "end_s"),
+    [(float("nan"), 2.0), (0.0, float("inf")), (float("inf"), 10.0)],
+)
+def test_clip_non_finite_bounds_rejected(fixture_video: Path, start_s: float, end_s: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        extract_clip_bytes(fixture_video, start_s, end_s)
+
+
+def test_clip_long_gop_preserves_av_timecodes(tmp_path: Path) -> None:
+    import subprocess
+
+    import numpy as np
+
+    from lance_video.config import FrameSamplingConfig
+    from lance_video.frames import extract_keyframe
+
+    # 16s video (8 x 2s blocks), keyframe every 6s (180 frames at 30fps).
+    # Each block i has a distinct color and sine frequency (300 + i*100 Hz).
+    colors = [
+        ("red", (255, 0, 0)),
+        ("green", (0, 255, 0)),
+        ("blue", (0, 0, 255)),
+        ("yellow", (255, 255, 0)),
+        ("magenta", (255, 0, 255)),
+        ("cyan", (0, 255, 255)),
+        ("orange", (255, 128, 0)),
+        ("purple", (128, 0, 255)),
+    ]
+    v_parts = [
+        f"color=c=0x{r:02x}{g:02x}{b:02x}:s=160x120:r=30:d=2[v{i}]"
+        for i, (_, (r, g, b)) in enumerate(colors)
+    ]
+    a_parts = [
+        f"sine=frequency={300 + i * 100}:sample_rate=16000:duration=2[a{i}]"
+        for i in range(len(colors))
+    ]
+    v_cat = "".join(f"[v{i}]" for i in range(len(colors))) + f"concat=n={len(colors)}:v=1:a=0[vout]"
+    a_cat = "".join(f"[a{i}]" for i in range(len(colors))) + f"concat=n={len(colors)}:v=0:a=1[aout]"
+    src = tmp_path / "long_gop_av.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-filter_complex",
+            ";".join(v_parts + a_parts + [v_cat, a_cat]),
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "180",
+            "-keyint_min",
+            "180",
+            "-sc_threshold",
+            "0",
+            "-c:a",
+            "aac",
+            str(src),
+        ],
+        check=True,
+    )
+
+    # Extract [11.0, 15.0) — past _ACCURATE_SEEK_WINDOW (10s) and off keyframe boundaries.
+    clip_bytes = extract_clip_bytes(src, 11.0, 15.0, precise=True)
+    clip_path, meta = _write_and_probe(tmp_path, clip_bytes, "av_clip.mp4")
+    assert meta.duration_s == pytest.approx(4.0, abs=0.1)
+
+    def _nearest(rgb: tuple[int, int, int]) -> str:
+        return min(colors, key=lambda c: sum((a - b) ** 2 for a, b in zip(rgb, c[1], strict=True)))[
+            0
+        ]
+
+    def _dom_freq(mp4: Path, offset_s: float) -> float:
+        pcm = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                str(mp4),
+                "-ss",
+                f"{offset_s}",
+                "-t",
+                "0.5",
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+        samples = np.frombuffer(pcm, dtype=np.float32)
+        fft = np.abs(np.fft.rfft(samples * np.hanning(len(samples))))
+        freqs = np.fft.rfftfreq(len(samples), 1.0 / 16000)
+        return float(freqs[np.argmax(fft)])
+
+    _, start_im = extract_keyframe(clip_path, 0.2, FrameSamplingConfig())
+    _, end_im = extract_keyframe(clip_path, 3.7, FrameSamplingConfig())
+    assert _nearest(start_im.getpixel((80, 60))) == "cyan"  # t=11.2 -> block 5
+    assert _nearest(end_im.getpixel((80, 60))) == "purple"  # t=14.7 -> block 7
+    assert _dom_freq(clip_path, 0.2) == pytest.approx(800.0, abs=25.0)
+    assert _dom_freq(clip_path, 3.3) == pytest.approx(1000.0, abs=25.0)
+
+
+def test_clip_normalizes_yuv444p_odd_dimensions(tmp_path: Path) -> None:
+    import subprocess
+
+    src = tmp_path / "odd_444.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=161x121:r=30:d=2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv444p",
+            str(src),
+        ],
+        check=True,
+    )
+    clip_bytes = extract_clip_bytes(src, 0.0, 1.5, precise=True)
+    clip_path, meta = _write_and_probe(tmp_path, clip_bytes, "norm.mp4")
+    assert meta.width == 160
+    assert meta.height == 120
+    pix_fmt = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=pix_fmt",
+            "-of",
+            "csv=p=0",
+            str(clip_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert pix_fmt == "yuv420p"

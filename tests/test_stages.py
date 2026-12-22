@@ -274,3 +274,49 @@ def test_write_stage_relative_path_for_single_file_root(
     row = store.get_video(ctx.tables, store.video_id_for_path(fixture_video))
     assert row is not None
     assert row["relative_path"] == fixture_video.name
+
+
+def test_segment_stage_clamps_keyframe_position_one(tmp_path: Path, fixture_video: Path) -> None:
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ctx.cfg = ctx.cfg.model_copy(update={"frames": FrameSamplingConfig(position=1.0)})
+    ProbeStage().run(ctx)
+    TranscribeStage().run(ctx)
+    SegmentStage().run(ctx)
+    assert ctx.meta is not None
+    assert ctx.segments[-1].keyframe_t_s < ctx.meta.duration_s
+    FrameStage().run(ctx)
+    assert ctx.segments[-1].keyframe_jpeg is not None
+
+
+def test_probe_idempotency_tolerates_float32_rounding(tmp_path: Path, fixture_video: Path) -> None:
+    from datetime import UTC, datetime
+
+    from lance_video.store import VideoRow, upsert_video, video_id_for_path
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ctx.cfg = ctx.cfg.model_copy(
+        update={
+            "segmentation": SegmentationConfig(segment_seconds=100.3, overlap_seconds=0.0),
+        }
+    )
+    upsert_video(
+        ctx.tables,
+        VideoRow(
+            video_id=video_id_for_path(fixture_video),
+            source_path=str(fixture_video.resolve()),
+            relative_path=fixture_video.name,
+            duration_s=10.0,
+            fps=30.0,
+            width=320,
+            height=240,
+            codec="h264",
+            size_bytes=fixture_video.stat().st_size,
+            ingested_at=datetime.now(UTC),
+            segment_seconds=100.3,  # round-trips through float32 with ~3e-6 error
+            overlap_seconds=0.0,
+            transcript_full="",
+        ),
+    )
+    result = ProbeStage().run(ctx)
+    assert result.skipped is True
+    assert ctx.skipped is True

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 from pathlib import Path
@@ -20,15 +21,40 @@ def _ffprobe_path() -> str:
     return path
 
 
+def _parse_positive_float(raw: object) -> float | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text or text.upper() == "N/A":
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value <= 0.0:
+        return None
+    return value
+
+
 def _parse_fps(rate_str: str) -> float:
-    if "/" in rate_str:
-        num_s, den_s = rate_str.split("/", 1)
-        num = float(num_s)
-        den = float(den_s)
-        if den == 0.0:
-            return 0.0
-        return num / den
-    return float(rate_str)
+    text = rate_str.strip()
+    if not text or text.upper() == "N/A":
+        return 0.0
+    try:
+        if "/" in text:
+            num_s, den_s = text.split("/", 1)
+            num = float(num_s)
+            den = float(den_s)
+            if den == 0.0:
+                return 0.0
+            value = num / den
+        else:
+            value = float(text)
+    except ValueError:
+        return 0.0
+    if not math.isfinite(value) or value < 0.0:
+        return 0.0
+    return value
 
 
 def get_meta(path: Path) -> VideoMeta:
@@ -57,8 +83,17 @@ def get_meta(path: Path) -> VideoMeta:
     if video_stream is None:
         raise ProbeError(f"no video stream in {path}")
 
-    duration_s = float(fmt.get("duration") or video_stream.get("duration") or 0.0)
-    fps = _parse_fps(video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or "0")
+    fmt_dur = _parse_positive_float(fmt.get("duration"))
+    vid_dur = _parse_positive_float(video_stream.get("duration"))
+    if fmt_dur is not None and vid_dur is not None:
+        duration_s = min(fmt_dur, vid_dur)
+    else:
+        duration_s = vid_dur or fmt_dur or 0.0
+
+    fps = _parse_fps(str(video_stream.get("avg_frame_rate") or "0"))
+    if fps <= 0.0:
+        fps = _parse_fps(str(video_stream.get("r_frame_rate") or "0"))
+
     width = int(video_stream.get("width") or 0)
     height = int(video_stream.get("height") or 0)
     codec = str(video_stream.get("codec_name") or "")

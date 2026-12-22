@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pytest
 
 from lance_video import transcribe as transcribe_mod
-from lance_video.transcribe import WhisperTranscriber, get_transcriber
+from lance_video.models import Transcript, TranscriptWord
+from lance_video.transcribe import (
+    TranscribeError,
+    WhisperTranscriber,
+    _decode_audio_ffmpeg,
+    get_transcriber,
+    map_text_to_window,
+)
 
 
 @dataclass
@@ -35,8 +45,8 @@ class _FakeModel:
         self._info = info
         self.calls: list[dict[str, object]] = []
 
-    def transcribe(self, path: str, **kwargs: object) -> tuple[list[_FakeSegment], _FakeInfo]:
-        self.calls.append({"path": path, **kwargs})
+    def transcribe(self, audio: Any, **kwargs: object) -> tuple[list[_FakeSegment], _FakeInfo]:
+        self.calls.append({"audio": audio, **kwargs})
         return self._segments, self._info
 
 
@@ -51,9 +61,12 @@ def _install_fake(
     monkeypatch: pytest.MonkeyPatch,
     segments: list[_FakeSegment] | None = None,
     info: _FakeInfo | None = None,
+    *,
+    decoded_audio: np.ndarray | None = None,
+    stub_decode: bool = True,
 ) -> list[_FakeModel]:
-    """Patch `_load_model` to return a fresh fake on each call and record
-    every instantiation in the returned list."""
+    """Patch `_load_model` (and optionally `_decode_audio_ffmpeg`) to return a
+    fresh fake on each call and record every instantiation in the returned list."""
     instances: list[_FakeModel] = []
 
     def _factory(model_name: str, device: str, compute_type: str) -> _FakeModel:
@@ -62,6 +75,13 @@ def _install_fake(
         return m
 
     monkeypatch.setattr(transcribe_mod, "_load_model", _factory)
+    if stub_decode:
+        sample = decoded_audio if decoded_audio is not None else np.zeros(16_000, dtype=np.float32)
+        monkeypatch.setattr(
+            transcribe_mod,
+            "_decode_audio_ffmpeg",
+            lambda _path, *, sample_rate=16_000: sample,
+        )
     return instances
 
 
@@ -108,6 +128,28 @@ def test_transcribe_filters_words_with_missing_timestamps(
     assert [w.word for w in result.words] == ["good", "alsogood"]
 
 
+def test_transcribe_clamps_negative_and_inverted_timestamps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    segments = [
+        _FakeSegment(
+            words=[
+                _FakeWord(word="neg", start=-0.5, end=0.4),
+                _FakeWord(word="inv", start=2.0, end=1.5),
+            ]
+        )
+    ]
+    _install_fake(monkeypatch, segments)
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"fake")
+
+    result = get_transcriber().transcribe(media)
+    assert [(w.word, w.start, w.end) for w in result.words] == [
+        ("neg", 0.0, 0.4),
+        ("inv", 2.0, 2.0),
+    ]
+
+
 def test_transcribe_missing_file_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_fake(monkeypatch)
     with pytest.raises(FileNotFoundError):
@@ -147,7 +189,8 @@ def test_passes_word_timestamps_kwarg(monkeypatch: pytest.MonkeyPatch, tmp_path:
     [call] = instances[0].calls
     assert call["word_timestamps"] is True
     assert call["language"] == "en"
-    assert call["path"] == str(media)
+    assert isinstance(call["audio"], np.ndarray)
+    assert call["audio"].dtype == np.float32
 
 
 def test_transcriber_remembers_config(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,3 +209,124 @@ def test_get_transcriber_maps_mps_to_cpu(monkeypatch: pytest.MonkeyPatch) -> Non
     assert t_mps is t_cpu
     assert t_mps.device == "cpu"
     assert len(instances) == 1
+
+
+def test_decode_audio_ffmpeg_fixture_video(fixture_video: Path) -> None:
+    audio = _decode_audio_ffmpeg(fixture_video)
+    assert audio is not None
+    assert audio.dtype == np.float32
+    # 10s fixture at 16 kHz should decode to ~160,000 samples.
+    assert 150_000 <= audio.size <= 170_000
+
+
+def test_transcribe_silent_video_returns_empty_without_calling_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    silent = tmp_path / "silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=160x120:r=30:d=2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(silent),
+        ],
+        check=True,
+    )
+    instances = _install_fake(monkeypatch, stub_decode=False)
+    result = get_transcriber().transcribe(silent)
+    assert result == Transcript(words=[], language=None)
+    assert instances[0].calls == []
+
+
+def test_decode_audio_ffmpeg_preserves_delayed_audio_offset(tmp_path: Path) -> None:
+    delayed = tmp_path / "delayed.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=160x120:r=30:d=6",
+            "-itsoffset",
+            "2.0",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=16000:duration=4",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(delayed),
+        ],
+        check=True,
+    )
+    audio = _decode_audio_ffmpeg(delayed)
+    assert audio is not None
+    rms_0_1 = float(np.sqrt(np.mean(audio[:16_000] ** 2)))
+    rms_2_3 = float(np.sqrt(np.mean(audio[32_000:48_000] ** 2)))
+    assert rms_0_1 < 1e-3
+    assert rms_2_3 > 0.01
+
+
+def test_decode_audio_ffmpeg_errors_and_empty_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    corrupt = tmp_path / "corrupt.mp4"
+    corrupt.write_bytes(b"not a video")
+    with pytest.raises(TranscribeError, match="ffprobe failed"):
+        _decode_audio_ffmpeg(corrupt)
+
+    # Empty decoded stdout returns None cleanly.
+    monkeypatch.setattr(transcribe_mod, "_has_audio_stream", lambda _p: True)
+    monkeypatch.setattr(
+        transcribe_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout=b"", stderr=b""),
+    )
+    assert _decode_audio_ffmpeg(corrupt) is None
+
+    # Non-zero ffmpeg exit raises TranscribeError.
+    monkeypatch.setattr(
+        transcribe_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"boom"),
+    )
+    with pytest.raises(TranscribeError, match="ffmpeg audio decode failed"):
+        _decode_audio_ffmpeg(corrupt)
+
+
+def test_transcribe_missing_ffmpeg_or_ffprobe_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transcribe_mod.shutil, "which", lambda _cmd: None)
+    with pytest.raises(TranscribeError, match="ffmpeg not found"):
+        transcribe_mod._ffmpeg_path()
+    with pytest.raises(TranscribeError, match="ffprobe not found"):
+        transcribe_mod._ffprobe_path()
+
+
+def test_map_text_to_window_zero_duration_words() -> None:
+    tr = Transcript(
+        words=[
+            TranscriptWord(word="start", start=0.0, end=0.0),
+            TranscriptWord(word="boundary", start=10.0, end=10.0),
+            TranscriptWord(word="normal", start=10.2, end=10.5),
+        ]
+    )
+    assert map_text_to_window(tr, 0.0, 10.0) == "start"
+    assert map_text_to_window(tr, 10.0, 20.0) == "boundary normal"

@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
 from lancedb.index import FTS, IvfFlat, IvfPq
@@ -43,7 +44,8 @@ class SearchHit:
 
     def deep_link(self) -> str:
         """A file://...#t=start,end URL the CLI prints."""
-        return f"file://{self.source_path}#t={self.start_s:.1f},{self.end_s:.1f}"
+        encoded = quote(self.source_path, safe="/:")
+        return f"file://{encoded}#t={self.start_s:.1f},{self.end_s:.1f}"
 
     def time_range(self) -> str:
         return f"{format_timestamp(self.start_s)}–{format_timestamp(self.end_s)}"
@@ -51,10 +53,9 @@ class SearchHit:
 
 def format_timestamp(seconds: float) -> str:
     """`754.5` → `'00:12:34'`. Used in the CLI's per-hit output line."""
-    s = max(0.0, float(seconds))
-    h = int(s // 3600)
-    m = int((s % 3600) // 60)
-    sec = int(s % 60)
+    total = int(max(0.0, float(seconds)))
+    h, rem = divmod(total, 3600)
+    m, sec = divmod(rem, 60)
     return f"{h:02d}:{m:02d}:{sec:02d}"
 
 

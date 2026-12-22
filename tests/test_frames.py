@@ -113,3 +113,18 @@ def test_frame_missing_ffmpeg_raises(fixture_video: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(frames_mod.shutil, "which", lambda _cmd: None)
     with pytest.raises(FrameExtractError, match="ffmpeg not found"):
         extract_keyframe(fixture_video, 0.5, FrameSamplingConfig())
+
+
+def test_frame_at_exact_eof_returns_final_frame(fixture_video: Path) -> None:
+    from lance_video.probe import get_meta
+
+    meta = get_meta(fixture_video)
+    _, image = extract_keyframe(fixture_video, meta.duration_s, FrameSamplingConfig())
+    expected = COLOR_RGB[color_at(meta.duration_s - 0.1)]
+    assert _approx_equal(_center_pixel(image), expected)
+
+
+@pytest.mark.parametrize("bad_t", [float("nan"), float("inf"), float("-inf")])
+def test_frame_non_finite_time_rejected(fixture_video: Path, bad_t: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        extract_keyframe(fixture_video, bad_t, FrameSamplingConfig())

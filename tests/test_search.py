@@ -290,6 +290,21 @@ def test_hit_deep_link_format(ingested_db: store.StoreTables) -> None:
     assert hits[0].time_range().count(":") == 4  # HH:MM:SS–HH:MM:SS
 
 
+def test_hit_deep_link_percent_encodes_special_chars() -> None:
+    hit = search.SearchHit(
+        segment_id="v:000000",
+        video_id="v",
+        source_path="/my videos/talk #1.mp4",
+        relative_path="talk #1.mp4",
+        idx=0,
+        start_s=12.34,
+        end_s=42.34,
+        text="hi",
+        score=1.0,
+    )
+    assert hit.deep_link() == "file:///my%20videos/talk%20%231.mp4#t=12.3,42.3"
+
+
 # -- ensure_indexes & info ----------------------------------------------------
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 import shutil
 import subprocess
 from pathlib import Path
@@ -66,11 +67,12 @@ def extract_keyframe(
     """
     if not path.exists():
         raise FileNotFoundError(path)
-    if t_s < 0:
-        raise ValueError(f"t_s must be >= 0, got {t_s}")
+    if not math.isfinite(t_s) or t_s < 0:
+        raise ValueError(f"t_s must be finite and >= 0, got {t_s}")
 
+    ffmpeg = _ffmpeg_path()
     args = [
-        _ffmpeg_path(),
+        ffmpeg,
         "-nostdin",
         "-loglevel",
         "error",
@@ -84,6 +86,25 @@ def extract_keyframe(
         "pipe:1",
     ]
     result = subprocess.run(args, capture_output=True, check=False)
+    if result.returncode == 0 and not result.stdout and t_s > 0:
+        fallback_args = [
+            ffmpeg,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-sseof",
+            "-0.1",
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ]
+        result = subprocess.run(fallback_args, capture_output=True, check=False)
     if result.returncode != 0 or not result.stdout:
         raise FrameExtractError(
             f"ffmpeg frame extraction failed for {path} at t={t_s}: "

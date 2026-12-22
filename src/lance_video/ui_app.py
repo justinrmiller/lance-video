@@ -291,12 +291,12 @@ def list_videos(tables: store.StoreTables) -> list[dict[str, Any]]:
             {
                 "video_id": str(r["video_id"]),
                 "relative_path": str(r.get("relative_path") or ""),
-                "duration_s": float(r.get("duration_s") or 0.0),
-                "fps": float(r.get("fps") or 0.0),
+                "duration_s": round(float(r.get("duration_s") or 0.0), 2),
+                "fps": round(float(r.get("fps") or 0.0), 2),
                 "width": int(r.get("width") or 0),
                 "height": int(r.get("height") or 0),
                 "size_mb": round(size_bytes / (1024 * 1024), 2),
-                "segment_seconds": float(r.get("segment_seconds") or 0.0),
+                "segment_seconds": round(float(r.get("segment_seconds") or 0.0), 2),
                 "segments": n_segs,
             }
         )
@@ -314,8 +314,8 @@ def list_segments_for_video(
     return [
         {
             "idx": int(r["idx"]),
-            "start_s": float(r["start_s"]),
-            "end_s": float(r["end_s"]),
+            "start_s": round(float(r["start_s"]), 2),
+            "end_s": round(float(r["end_s"]), 2),
             "text": (str(r.get("text") or "")[:160]),
         }
         for r in sorted(rows, key=lambda r: int(r["idx"]))

@@ -293,6 +293,56 @@ def test_list_segments_for_unknown_video_id(ctx: AppContext) -> None:
     assert list_segments_for_video(ctx.tables, "no-such-id") == []
 
 
+def test_list_videos_and_segments_round_float32_noise(fresh_ctx: AppContext) -> None:
+    from datetime import UTC, datetime
+
+    import numpy as np
+
+    store.upsert_video(
+        fresh_ctx.tables,
+        store.VideoRow(
+            video_id="f32vid",
+            source_path="/v.mp4",
+            relative_path="v.mp4",
+            duration_s=30.4,
+            fps=29.97,
+            width=640,
+            height=360,
+            codec="h264",
+            size_bytes=1024,
+            ingested_at=datetime.now(UTC),
+            segment_seconds=30.4,
+            overlap_seconds=0.0,
+            transcript_full="hello",
+        ),
+    )
+    store.upsert_segments(
+        fresh_ctx.tables,
+        [
+            store.SegmentRow(
+                segment_id="f32vid:000000",
+                video_id="f32vid",
+                idx=0,
+                start_s=0.1,
+                end_s=30.4,
+                keyframe_t_s=15.2,
+                text="hello",
+                text_embedding=np.zeros(1024, dtype=np.float32).tolist(),
+                visual_embedding=np.zeros(1152, dtype=np.float32).tolist(),
+                clip_bytes=b"clip",
+                keyframe_jpeg=b"jpg",
+            )
+        ],
+    )
+    vrows = list_videos(fresh_ctx.tables)
+    assert vrows[0]["duration_s"] == 30.4
+    assert vrows[0]["fps"] == 29.97
+    assert vrows[0]["segment_seconds"] == 30.4
+    srows = list_segments_for_video(fresh_ctx.tables, "f32vid")
+    assert srows[0]["start_s"] == 0.1
+    assert srows[0]["end_s"] == 30.4
+
+
 def test_db_stats_markdown_contains_key_facts(ctx: AppContext) -> None:
     md = db_stats_markdown(ctx.tables, ctx.db_path)
     assert "videos:" in md

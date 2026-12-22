@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import tempfile
@@ -62,10 +63,10 @@ def extract_clip_bytes(
     """
     if not path.exists():
         raise FileNotFoundError(path)
-    if start_s < 0:
-        raise ValueError(f"start_s must be >= 0, got {start_s}")
-    if end_s <= start_s:
-        raise ValueError(f"end_s ({end_s}) must be > start_s ({start_s})")
+    if not math.isfinite(start_s) or start_s < 0:
+        raise ValueError(f"start_s must be finite and >= 0, got {start_s}")
+    if not math.isfinite(end_s) or end_s <= start_s:
+        raise ValueError(f"end_s ({end_s}) must be finite and > start_s ({start_s})")
 
     ffmpeg = _ffmpeg_path()
     duration = end_s - start_s
@@ -87,6 +88,8 @@ def extract_clip_bytes(
                 f"{duration}",
                 "-c",
                 "copy",
+                "-avoid_negative_ts",
+                "make_zero",
                 "-movflags",
                 "+faststart",
                 "-y",
@@ -104,8 +107,12 @@ def extract_clip_bytes(
             *_accurate_seek_args(path, start_s),
             "-t",
             f"{duration}",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v",
             "libx264",
+            "-pix_fmt",
+            "yuv420p",
             "-preset",
             "veryfast",
             "-c:a",

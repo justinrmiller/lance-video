@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -106,11 +107,17 @@ class ProbeStage:
         if existing is None:
             return StageResult(ok=True)
 
-        same_segment = (
-            abs(float(existing["segment_seconds"]) - ctx.cfg.segmentation.segment_seconds) < 1e-6
+        same_segment = math.isclose(
+            float(existing["segment_seconds"]),
+            ctx.cfg.segmentation.segment_seconds,
+            rel_tol=1e-5,
+            abs_tol=1e-5,
         )
-        same_overlap = (
-            abs(float(existing["overlap_seconds"]) - ctx.cfg.segmentation.overlap_seconds) < 1e-6
+        same_overlap = math.isclose(
+            float(existing["overlap_seconds"]),
+            ctx.cfg.segmentation.overlap_seconds,
+            rel_tol=1e-5,
+            abs_tol=1e-5,
         )
         if same_segment and same_overlap:
             ctx.skipped = True
@@ -144,9 +151,12 @@ class SegmentStage:
             ctx.transcript.words,
         )
         vid = video_id_for_path(ctx.path)
+        frame_eps = (1.0 / ctx.meta.fps) if ctx.meta.fps > 0 else 0.05
+        max_keyframe_t = max(0.0, ctx.meta.duration_s - frame_eps)
         out: list[WorkingSegment] = []
         for i, (start, end) in enumerate(windows):
-            keyframe_t = start + (end - start) * ctx.cfg.frames.position
+            raw_t = start + (end - start) * ctx.cfg.frames.position
+            keyframe_t = min(raw_t, max(start, max_keyframe_t))
             text = map_text_to_window(ctx.transcript, start, end)
             out.append(
                 WorkingSegment(
