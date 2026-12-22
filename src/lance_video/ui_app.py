@@ -931,6 +931,151 @@ def build_app(ctx: AppContext) -> Any:
     return demo
 
 
+APP_CSS = "footer { display: none !important; }\n.dark { --color-accent: #a1a1aa; }\n"
+
+
+def build_theme() -> gr.themes.Base:
+    """Restrained neutral theme matching the lance-video dark/light palette.
+
+    Avoids the saturated purple label badges and controls of `gr.themes.Soft()`.
+    """
+    return gr.themes.Base(
+        primary_hue=gr.themes.colors.zinc,
+        secondary_hue=gr.themes.colors.zinc,
+        neutral_hue=gr.themes.colors.zinc,
+        spacing_size=gr.themes.sizes.spacing_md,
+        radius_size=gr.themes.sizes.radius_sm,
+        text_size=gr.themes.sizes.text_md,
+        font=(
+            "ui-sans-serif",
+            "system-ui",
+            "-apple-system",
+            "Segoe UI",
+            "Roboto",
+            "sans-serif",
+        ),
+        font_mono=(
+            "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Consolas",
+            "monospace",
+        ),
+    ).set(
+        # Surfaces & borders
+        body_background_fill="#ffffff",
+        body_background_fill_dark="#1b1b1d",
+        background_fill_primary="#ffffff",
+        background_fill_primary_dark="#1b1b1d",
+        background_fill_secondary="#fafafa",
+        background_fill_secondary_dark="#222225",
+        block_background_fill="#ffffff",
+        block_background_fill_dark="#222225",
+        block_border_color="#e4e4e7",
+        block_border_color_dark="#323236",
+        block_border_width="1px",
+        block_shadow="none",
+        border_color_primary="#e4e4e7",
+        border_color_primary_dark="#323236",
+        border_color_accent="#d4d4d8",
+        border_color_accent_dark="#52525b",
+        # Typography & plain labels (no colored pills)
+        body_text_color="#18181b",
+        body_text_color_dark="#e8e8e6",
+        body_text_color_subdued="#71717a",
+        body_text_color_subdued_dark="#9e9e9e",
+        block_title_background_fill="none",
+        block_title_background_fill_dark="none",
+        block_title_border_width="0px",
+        block_title_text_color="#52525b",
+        block_title_text_color_dark="#b5b5b8",
+        block_title_text_weight="500",
+        block_label_background_fill="#fafafa",
+        block_label_background_fill_dark="#222225",
+        block_label_border_color="#e4e4e7",
+        block_label_border_color_dark="#323236",
+        block_label_text_color="#52525b",
+        block_label_text_color_dark="#a1a1aa",
+        # Inputs & sliders
+        input_background_fill="#ffffff",
+        input_background_fill_dark="#18181b",
+        input_border_color="#d4d4d8",
+        input_border_color_dark="#3a3a40",
+        input_border_color_focus="#71717a",
+        input_border_color_focus_dark="#a1a1aa",
+        input_border_width="1px",
+        color_accent="#52525b",
+        color_accent_soft="#f4f4f5",
+        color_accent_soft_dark="#2e2e33",
+        slider_color="#3f3f46",
+        slider_color_dark="#a1a1aa",
+        # Buttons (high-contrast neutral primary, hairline secondary, muted stop)
+        button_border_width="1px",
+        button_primary_background_fill="#18181b",
+        button_primary_background_fill_dark="#e8e8e6",
+        button_primary_background_fill_hover="#27272a",
+        button_primary_background_fill_hover_dark="#ffffff",
+        button_primary_border_color="#18181b",
+        button_primary_border_color_dark="#e8e8e6",
+        button_primary_border_color_hover="#27272a",
+        button_primary_border_color_hover_dark="#ffffff",
+        button_primary_text_color="#ffffff",
+        button_primary_text_color_dark="#18181b",
+        button_secondary_background_fill="#f4f4f5",
+        button_secondary_background_fill_dark="#2a2a2e",
+        button_secondary_background_fill_hover="#e4e4e7",
+        button_secondary_background_fill_hover_dark="#34343a",
+        button_secondary_border_color="#d4d4d8",
+        button_secondary_border_color_dark="#3f3f46",
+        button_secondary_border_color_hover="#a1a1aa",
+        button_secondary_border_color_hover_dark="#52525b",
+        button_secondary_text_color="#18181b",
+        button_secondary_text_color_dark="#e8e8e6",
+        button_cancel_background_fill="#fef2f2",
+        button_cancel_background_fill_dark="#2c1d1f",
+        button_cancel_background_fill_hover="#fee2e2",
+        button_cancel_background_fill_hover_dark="#3b2326",
+        button_cancel_border_color="#fecaca",
+        button_cancel_border_color_dark="#5c2b2f",
+        button_cancel_border_color_hover="#fca5a5",
+        button_cancel_border_color_hover_dark="#7f363c",
+        button_cancel_text_color="#991b1b",
+        button_cancel_text_color_dark="#fca5a5",
+        # Radios & checkboxes (keep selected dark fill medium-dark so white check/dot stays legible)
+        checkbox_background_color="#ffffff",
+        checkbox_background_color_dark="#18181b",
+        checkbox_background_color_selected="#18181b",
+        checkbox_background_color_selected_dark="#52525b",
+        checkbox_border_color="#d4d4d8",
+        checkbox_border_color_dark="#3f3f46",
+        checkbox_border_color_selected="#18181b",
+        checkbox_border_color_selected_dark="#71717a",
+        checkbox_label_background_fill="#ffffff",
+        checkbox_label_background_fill_dark="#18181b",
+        checkbox_label_background_fill_hover="#f4f4f5",
+        checkbox_label_background_fill_hover_dark="#2a2a2e",
+        checkbox_label_background_fill_selected="#18181b",
+        checkbox_label_background_fill_selected_dark="#34343a",
+        checkbox_label_border_color="#d4d4d8",
+        checkbox_label_border_color_dark="#3f3f46",
+        checkbox_label_border_color_selected="#18181b",
+        checkbox_label_border_color_selected_dark="#71717a",
+        checkbox_label_text_color="#18181b",
+        checkbox_label_text_color_dark="#d4d4d8",
+        checkbox_label_text_color_selected="#ffffff",
+        checkbox_label_text_color_selected_dark="#ffffff",
+        # Tables
+        table_border_color="#e4e4e7",
+        table_border_color_dark="#323236",
+        table_even_background_fill="#ffffff",
+        table_even_background_fill_dark="#1b1b1d",
+        table_odd_background_fill="#fafafa",
+        table_odd_background_fill_dark="#222225",
+        table_row_focus="#f4f4f5",
+        table_row_focus_dark="#2e2e33",
+    )
+
+
 def launch(
     db_path: Path,
     *,
@@ -948,8 +1093,8 @@ def launch(
         share=share,
         # Hide Gradio's footer: both "Use via API" and "Built with Gradio ·
         # Settings" live inside the single <footer> element.
-        css="footer {display: none !important;}",
-        theme=gr.themes.Soft(),
+        css=APP_CSS,
+        theme=build_theme(),
     )
 
 

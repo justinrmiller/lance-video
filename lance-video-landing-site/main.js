@@ -1,5 +1,5 @@
 // lance-video landing site: CLI colouring, hero typing bar, theme picker,
-// Pipeline/Storage switcher, interactive 8-stage inspector, and copy buttons.
+// Workflow/Storage switcher, interactive 6-step walkthrough, and copy buttons.
 // Plain ES2020, no dependencies.
 "use strict";
 
@@ -51,10 +51,10 @@ document.querySelectorAll("code.cli").forEach((el) => {
   const chip = document.querySelector(".run-chip");
   if (!typed || !chip) return;
   const commands = [
-    'lance-video search "columnar blob storage" --mode multi',
+    'lance-video search "tidepools at sunset" --mode multi',
     "lance-video ingest ./videos --segment-seconds 30",
     'lance-video search "expert systems" --mode text --limit 5',
-    'lance-video search --image ./query.jpg --mode visual --filter "start_s >= 60"',
+    'lance-video search --image ./frame.jpg --mode visual --filter "start_s >= 60"',
     'lance-video search "soldering switches" --mode multi --visual-weight 0.4',
     "lance-video ui --db-path ./lance-video.db",
   ];
@@ -117,7 +117,7 @@ document.querySelectorAll("code.cli").forEach((el) => {
   reducedMotion.addEventListener?.("change", update);
 })();
 
-/* ------------------------------------------- Pipeline / Storage switch */
+/* ------------------------------------------- Workflow / Storage switch */
 
 (() => {
   const tabs = Array.from(document.querySelectorAll('[role="tab"][aria-controls^="panel-"]'));
@@ -147,65 +147,51 @@ document.querySelectorAll("code.cli").forEach((el) => {
   });
 })();
 
-/* ------------------------------------------------ Interactive 8 stages */
+/* ------------------------------------------------ Interactive 6 steps */
 
 (() => {
   const STAGES = {
-    probe: {
-      head: "Stage 01 · ProbeStage (probe.py)",
-      title: "Inspect container metadata and short-circuit repeats",
-      desc: "Runs ffprobe to read duration, frame rate, resolution, codec, and byte size. If the video is already stored with matching segment_seconds and overlap_seconds (unless --force), sets ctx.skipped = True so every downstream stage skips cleanly.",
-      inText: "ctx.path, existing videos row",
-      outText: "ctx.meta, ctx.skipped",
+    scan: {
+      head: "Step 01 · Find videos",
+      title: "Find new videos and skip ones you already indexed",
+      desc: "Walks your folder for matching video files and checks their duration, size, and format. If a video is already in the database with the same clip settings, it gets skipped so re-running ingest stays fast.",
+      inText: "Include and exclude patterns, or --force to re-index",
+      outText: "A queue of new or changed video files",
     },
     transcribe: {
-      head: "Stage 02 · TranscribeStage (transcribe.py)",
-      title: "Word-timestamped speech recognition with faster-whisper",
-      desc: "Calls the lazy process-cached WhisperTranscriber with word_timestamps=True, dropping any words lacking start/end bounds. Automatically maps Apple Silicon mps to cpu so CTranslate2 never crashes.",
-      inText: "ctx.path, ctx.meta",
-      outText: "ctx.transcript (words + detected language)",
+      head: "Step 02 · Transcribe",
+      title: "Turn speech into a timestamped transcript",
+      desc: "Listens to each video locally and records every word with its start and end time. Runs on CUDA if you have it, or CPU on Apple Silicon and laptops.",
+      inText: "Whisper model size (default small.en)",
+      outText: "Spoken words with exact timestamps",
     },
-    segment: {
-      head: "Stage 03 · SegmentStage (segmenter.py)",
-      title: "Split duration into overlapping, sentence-aware windows",
-      desc: "Pure windowing logic computes [start, end) intervals with optional short-tail merging and sentence-boundary snapping, then maps overlapping transcript words and picks each keyframe timestamp.",
-      inText: "ctx.meta.duration_s, ctx.transcript, SegmentationConfig",
-      outText: "ctx.segments (WorkingSegment list)",
+    split: {
+      head: "Step 03 · Split clips",
+      title: "Break each video into searchable moments",
+      desc: "Cuts the timeline into fixed-length clips with optional overlap so a sentence or scene doesn't get sliced in half. You can also snap cuts to nearby sentence endings.",
+      inText: "Clip length, overlap, short-tail merge, sentence snapping",
+      outText: "Ordered time windows matched to transcript text",
     },
-    clip: {
-      head: "Stage 04 · ClipStage (clipper.py)",
-      title: "Cut frame-accurate MP4 clips for inline playback",
-      desc: "Calls extract_clip_bytes(..., precise=True), skipping stream copy and using two-stage accurate ffmpeg seeking (libx264 veryfast + AAC + faststart) so each clip matches its transcript window.",
-      inText: "ctx.path, segment [start_s, end_s)",
-      outText: "segment.clip_bytes (MP4 bytes)",
+    clips: {
+      head: "Step 04 · Cut media",
+      title: "Create a playable clip and thumbnail for every moment",
+      desc: "Extracts an MP4 clip and a representative still frame for each window, aligned cleanly to the start and end timestamps so playback matches the search hit.",
+      inText: "Thumbnail position, JPEG quality, max image size",
+      outText: "Playable MP4 clip and JPEG thumbnail per segment",
     },
-    frame: {
-      head: "Stage 05 · FrameStage (frames.py)",
-      title: "Extract representative JPEG keyframes",
-      desc: "Uses two-stage frame-accurate ffmpeg seeking at keyframe_t_s, downscales the long edge to max_long_edge with Lanczos resampling, and keeps both the JPEG bytes and in-memory PIL image.",
-      inText: "ctx.path, segment.keyframe_t_s, FrameSamplingConfig",
-      outText: "segment.keyframe_jpeg, segment.frame_image",
+    index: {
+      head: "Step 05 · Index",
+      title: "Make both speech and visuals searchable",
+      desc: "Builds search vectors for what was said and for what appears in each clip's thumbnail, so you can search by phrasing, exact words, a visual description, or a reference image.",
+      inText: "Local text and vision models (cached after first run)",
+      outText: "Semantic search vectors for text and images",
     },
-    embed_text: {
-      head: "Stage 06 · EmbedTextStage (embed_text.py)",
-      title: "Encode segment transcripts with e5-instruct",
-      desc: "Encodes raw segment passages into L2-normalized 1024-d float32 vectors (queries get the asymmetric Instruct prefix at search time) and asserts the output count matches len(ctx.segments).",
-      inText: "segment.text list",
-      outText: "segment.text_embedding (float32[1024])",
-    },
-    embed_vision: {
-      head: "Stage 07 · EmbedVisionStage (embed_vision.py)",
-      title: "Encode keyframes into SigLIP 2 cross-modal space",
-      desc: "Batches all PIL keyframes through SigLIP 2's image tower into L2-normalized 1152-d float32 vectors shared with its text tower, handling both raw tensors and ModelOutput objects.",
-      inText: "segment.frame_image list",
-      outText: "segment.visual_embedding (float32[1152])",
-    },
-    write: {
-      head: "Stage 08 · WriteStage (stages.py + store.py)",
-      title: "Upsert video row and segment rows into LanceDB",
-      desc: "Runs only when every segment has its clip, keyframe, and both embeddings. Replaces the video row and deletes/re-adds all segments scoped to that video_id so re-segmentation cleans up stale rows.",
-      inText: "ctx.meta, ctx.transcript, populated ctx.segments",
-      outText: "videos & segments rows (Blob V2/V1)",
+    save: {
+      head: "Step 06 · Save",
+      title: "Store everything in LanceDB and update indexes",
+      desc: "Saves the video record, clips, transcripts, thumbnails, and vectors together in one LanceDB database, replacing old rows cleanly if you re-index a video. Search indexes rebuild once the batch finishes.",
+      inText: "Local folder path or s3:// bucket URL",
+      outText: "A ready-to-search LanceDB store",
     },
   };
 

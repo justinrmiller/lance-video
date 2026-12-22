@@ -694,3 +694,10 @@ def test_launch_wires_context_app_and_server(
     assert launch_kw["server_name"] == "0.0.0.0"
     assert launch_kw["server_port"] == 7861
     assert launch_kw["share"] is True
+    assert launch_kw["css"] == ui_app.APP_CSS
+    import gradio as gr
+
+    theme = launch_kw["theme"]
+    assert isinstance(theme, gr.themes.Base)
+    assert theme.block_title_background_fill == "none"
+    assert theme.body_background_fill_dark == "#1b1b1d"

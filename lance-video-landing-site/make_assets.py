@@ -34,11 +34,15 @@ SHOTS = [
     "database-light",
 ]
 
-# Matching joust Dark / LanceDB palette.
+# Matching the neutral Gradio dark/light theme.
 DARK_BG = (0x1B, 0x1B, 0x1D)
-GOLD = (0xFF, 0xD8, 0x4D)
+BORDER = (0x32, 0x32, 0x36)
+PRIMARY = (0xE8, 0xE8, 0xE6)
+ACCENT = (0xA1, 0xA1, 0xAA)
 TEXT = (0xE8, 0xE8, 0xE6)
-MUTED = (0xA3, 0xA3, 0xA2)
+TEXT_SOFT = (0xB5, 0xB5, 0xB8)
+WHITE = (0xFF, 0xFF, 0xFF)
+MUTED = (0x9E, 0x9E, 0x9E)
 
 
 def save_webp(image: Image.Image, path: Path) -> None:
@@ -50,7 +54,7 @@ def save_webp(image: Image.Image, path: Path) -> None:
 
 # Geometric lance-video emblem on a 64x64 rounded square: a crisp stylized
 # play arrow shaped like a tilted lance tip with a subtle notch on the left
-# edge, visually echoing joust's gold lance mark while reading clearly as video.
+# edge, styled in the same calm neutral palette as the Gradio web UI.
 PLAY_LANCE = [
     (18.0, 14.0),
     (51.0, 32.0),
@@ -69,14 +73,15 @@ def icon_svg() -> str:
     pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in PLAY_LANCE)
     bars = "\n".join(
         f'  <rect x="{x0:.0f}" y="{y0:.0f}" width="{x1 - x0:.0f}" '
-        f'height="{y1 - y0:.0f}" rx="1.5" fill="#ffd84d" opacity="0.65"/>'
+        f'height="{y1 - y0:.0f}" rx="1.5" fill="#a1a1aa"/>'
         for x0, y0, x1, y1 in STRIP_BARS
     )
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n'
-        '  <rect width="64" height="64" rx="14" fill="#1b1b1d"/>\n'
+        '  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.25" '
+        'fill="#1b1b1d" stroke="#323236" stroke-width="1.5"/>\n'
         f"{bars}\n"
-        f'  <polygon points="{pts}" fill="#ffd84d"/>\n'
+        f'  <polygon points="{pts}" fill="#e8e8e6"/>\n'
         "</svg>\n"
     )
 
@@ -90,14 +95,16 @@ def draw_icon(size: int) -> Image.Image:
         (0, 0, size * 4 - 1, size * 4 - 1),
         radius=14 * scale,
         fill=DARK_BG,
+        outline=BORDER,
+        width=max(1, round(1.5 * scale)),
     )
     for x0, y0, x1, y1 in STRIP_BARS:
         draw.rounded_rectangle(
             (x0 * scale, y0 * scale, x1 * scale, y1 * scale),
             radius=1.5 * scale,
-            fill=(*GOLD, 166),
+            fill=ACCENT,
         )
-    draw.polygon([(x * scale, y * scale) for x, y in PLAY_LANCE], fill=GOLD)
+    draw.polygon([(x * scale, y * scale) for x, y in PLAY_LANCE], fill=PRIMARY)
     return big.resize((size, size), Image.Resampling.LANCZOS)
 
 
@@ -115,7 +122,7 @@ def load_font(spec: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageF
 
 
 def og_image() -> Image.Image:
-    """1200x630 Open Graph preview card matching joust's layout."""
+    """1200x630 Open Graph preview card matching the neutral dark palette."""
     card = Image.new("RGB", (1200, 630), DARK_BG)
     shot = Image.open(DOCS_SHOTS / "search-dark.png").convert("RGB")
     shot = shot.resize((800, 500), Image.Resampling.LANCZOS)
@@ -142,11 +149,11 @@ def og_image() -> Image.Image:
     draw = ImageDraw.Draw(card)
     draw.text((68, 198), "lance-video", font=load_font("DejaVu Sans:bold", 58), fill=TEXT)
     body = load_font("DejaVu Sans:bold", 34)
-    for i, line in enumerate(["Multimodal", "video search for", "LanceDB"]):
-        draw.text((70, 308 + i * 48), line, font=body, fill=GOLD if i == 2 else TEXT)
+    for i, line in enumerate(["Search your videos", "by speech & sight", "in LanceDB"]):
+        draw.text((70, 308 + i * 48), line, font=body, fill=WHITE if i == 2 else TEXT_SOFT)
     draw.text(
         (70, 508),
-        "Python 3.14+ · CLI & Web UI",
+        "CLI & Web UI · Local or S3",
         font=load_font("DejaVu Sans", 22),
         fill=MUTED,
     )
