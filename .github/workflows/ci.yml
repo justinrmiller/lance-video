@@ -3,6 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "lance-video-landing-site/**"
+      - "docs/screenshots/**"
+      - ".github/workflows/pages.yml"
   pull_request:
 
 concurrency:
@@ -29,10 +33,10 @@ jobs:
         run: uv sync --frozen
 
       - name: Lint (ruff)
-        run: uv run ruff check src tests
+        run: uv run ruff check src tests lance-video-landing-site/make_assets.py
 
       - name: Format check (ruff)
-        run: uv run ruff format --check src tests scripts
+        run: uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py
 
       - name: Type check (ty)
         run: uv run ty check

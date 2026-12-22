@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>lance-video — Multimodal video search for LanceDB</title>
+  <meta name="description" content="Index a directory of videos into LanceDB with Whisper transcripts, e5 text embeddings, SigLIP 2 visual embeddings, and Blob V2 clips — then search every moment from the CLI or web UI.">
+  <link rel="canonical" href="https://www.justinrmiller.com/lance-video/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://www.justinrmiller.com/lance-video/">
+  <meta property="og:title" content="lance-video: multimodal video search for LanceDB">
+  <meta property="og:description" content="Split videos into overlapping segments, store transcripts, embeddings, keyframes, and MP4 clips in LanceDB, and search by text, image, or both.">
+  <meta property="og:image" content="https://www.justinrmiller.com/lance-video/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="lance-video: multimodal video search for LanceDB, shown next to its Search web UI in dark mode.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="lance-video home">
+        <img src="assets/favicon.svg" alt="" width="28" height="28">
+        <span>lance-video</span>
+      </a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="#tour">Tour</a></li>
+          <li><a href="#search">Search</a></li>
+          <li><a href="#pipeline">Pipeline</a></li>
+          <li><a href="#quickstart">Quickstart</a></li>
+        </ul>
+      </nav>
+      <label class="picker js-only">
+        <span class="picker-label">Theme</span>
+        <select id="theme-select" aria-label="Page theme">
+          <option value="auto">Match my system</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <a class="btn btn-sm" href="https://github.com/justinrmiller/lance-video">GitHub</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -------------------------------------------------------------->
+    <section class="hero" id="top">
+      <div class="wrap">
+        <div class="hero-copy">
+          <div class="editor-pill" aria-hidden="true">
+            <span class="run-chip">$</span>
+            <code class="cli typed" id="typed">lance-video search "columnar blob storage" --mode multi</code>
+          </div>
+
+          <h1>Index a folder of videos into LanceDB, then search every moment.</h1>
+          <p class="lead">
+            <code>lance-video</code> transcribes your videos, splits them into overlapping time segments,
+            stores text and visual embeddings alongside Blob V2 keyframes and MP4 clips in LanceDB,
+            and lets you search and play back hits from a CLI or a three-tab web UI.
+          </p>
+
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#quickstart">Quickstart</a>
+            <a class="btn" href="#tour">Take the tour</a>
+          </div>
+          <p class="fineprint">
+            Python 3.14+ &middot; ffmpeg &middot; uv &middot; CUDA, MPS or CPU
+          </p>
+        </div>
+
+        <figure class="hero-shot shot">
+          <picture>
+            <source data-shot-source data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" srcset="assets/search-dark.webp" media="(prefers-color-scheme: dark)">
+            <img data-shot data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" src="assets/search-light.webp" width="1440" height="900"
+                 alt="lance-video Search web UI showing a multi-mode search query, a results table with scores, paths, timestamps, and transcript snippets, and an inline video player above the table.">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Capability strip -------------------------------------------------->
+    <section class="strip" aria-label="Formats, models, and storage">
+      <div class="wrap strip-inner">
+        <div class="strip-group">
+          <span class="strip-label">Formats</span>
+          <ul class="chips">
+            <li>mp4</li><li>mkv</li><li>mov</li><li>webm</li>
+          </ul>
+        </div>
+        <div class="strip-group">
+          <span class="strip-label">Models</span>
+          <ul class="chips">
+            <li class="accent">faster-whisper</li>
+            <li class="accent">e5-instruct &middot; 1024-d</li>
+            <li class="accent">SigLIP 2 &middot; 1152-d</li>
+          </ul>
+        </div>
+        <div class="strip-group">
+          <span class="strip-label">Storage</span>
+          <ul class="chips">
+            <li>LanceDB</li><li>Blob V2 / V1</li><li>local or s3://</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tour -------------------------------------------------------------->
+    <section class="section" id="tour" aria-labelledby="tour-title">
+      <div class="wrap">
+        <header class="section-head">
+          <h2 id="tour-title">Three tabs in the web UI</h2>
+          <p>Run <code>uv run lance-video ui</code> to open the Gradio interface. Search, ingest, and inspect your store without leaving the browser.</p>
+        </header>
+
+        <div class="tour">
+          <article class="tour-row">
+            <figure class="tour-shot shot">
+              <picture>
+                <source data-shot-source data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" srcset="assets/search-dark.webp" media="(prefers-color-scheme: dark)">
+                <img data-shot data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" src="assets/search-light.webp" width="1440" height="900" loading="lazy"
+                     alt="The Search tab: query controls on the left, an inline MP4 clip player above a dataframe of matching segments with rank, normalized score, path, time range, and transcript snippet.">
+              </picture>
+            </figure>
+            <div class="tour-copy">
+              <h3>Search</h3>
+              <ul class="ticks">
+                <li><strong>Free-form text or image queries</strong> encoded live on the server &mdash; no precomputed menu.</li>
+                <li>Switch between <code>text</code>, <code>visual</code>, and <code>multi</code> modes, with a visual-weight slider for blends.</li>
+                <li>Filter hits with any LanceDB SQL <code>WHERE</code> clause such as <code>start_s &gt;= 60</code> or <code>idx &gt;= 3</code>.</li>
+                <li>Click any row in the results table to read its <code>clip_bytes</code> blob and play the exact segment inline.</li>
+              </ul>
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video search "columnar blob storage" --mode multi --visual-weight 0.4</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video search &quot;columnar blob storage&quot; --mode multi --visual-weight 0.4">Copy</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="tour-row">
+            <figure class="tour-shot shot">
+              <picture>
+                <source data-shot-source data-dark="assets/ingest-dark.webp" data-light="assets/ingest-light.webp" srcset="assets/ingest-dark.webp" media="(prefers-color-scheme: dark)">
+                <img data-shot data-dark="assets/ingest-dark.webp" data-light="assets/ingest-light.webp" src="assets/ingest-light.webp" width="1440" height="900" loading="lazy"
+                     alt="The Ingest tab: videos directory input, include and exclude glob filters, a Discover preview table listing four MP4 files, and segmentation and frame sampling controls.">
+              </picture>
+            </figure>
+            <div class="tour-copy">
+              <h3>Ingest</h3>
+              <ul class="ticks">
+                <li>Point at a folder (or single file), set include and exclude globs, and preview matches with <strong>Discover</strong>.</li>
+                <li>Tune segment length, overlap, sentence snapping, and keyframe sampling with sliders.</li>
+                <li><strong>Run ingest</strong> streams live progress and logs after each video, and <strong>Cancel</strong> stops cleanly between files.</li>
+                <li>Models load lazily on first run, so browsing the Search tab never pays Whisper startup cost.</li>
+              </ul>
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db">Copy</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="tour-row">
+            <figure class="tour-shot shot">
+              <picture>
+                <source data-shot-source data-dark="assets/database-dark.webp" data-light="assets/database-light.webp" srcset="assets/database-dark.webp" media="(prefers-color-scheme: dark)">
+                <img data-shot data-dark="assets/database-dark.webp" data-light="assets/database-light.webp" src="assets/database-light.webp" width="1440" height="900" loading="lazy"
+                     alt="The Database tab: row counts, persisted embedding model IDs, segment indexes, a videos table, and a segments drill-down table showing transcript snippets for the selected video.">
+              </picture>
+            </figure>
+            <div class="tour-copy">
+              <h3>Database</h3>
+              <ul class="ticks">
+                <li>See video and segment counts, persisted embedding-model identifiers, and every index on <code>segments</code>.</li>
+                <li>Click any video row to drill straight into its ordered segments and transcript text.</li>
+                <li>Rebuild FTS and IVF vector indexes with one click, matching <code>lance-video reindex</code>.</li>
+                <li>Remove a video and all its segments from a confirmation-gated Danger zone accordion.</li>
+              </ul>
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video info --db-path ./lance-video.db</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video info --db-path ./lance-video.db">Copy</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Search modes ------------------------------------------------------>
+    <section class="section section-alt" id="search" aria-labelledby="search-title">
+      <div class="wrap">
+        <header class="section-head">
+          <h2 id="search-title">Three ways to search the same store</h2>
+          <p>Every mode runs against the same LanceDB <code>segments</code> table, supports SQL pre-filters, and prints playable <code>file://&hellip;#t=start,end</code> deep links in the CLI.</p>
+        </header>
+
+        <div class="search-grid">
+          <article class="card">
+            <div class="card-head">text &middot; hybrid e5 + BM25</div>
+            <div class="card-body">
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video search "expert systems" \
+  --mode text \
+  --limit 5</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video search &quot;expert systems&quot; --mode text --limit 5">Copy</button>
+              </div>
+              <p>Combines cosine vector search over <code>text_embedding</code> (e5-instruct, asymmetric query prompt) with BM25 full-text search via reciprocal-rank fusion. Falls back cleanly to vector-only if FTS isn&rsquo;t built.</p>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">visual &middot; SigLIP 2 cross-modal</div>
+            <div class="card-body">
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video search --image ./query.jpg \
+  --mode visual \
+  --filter "start_s &gt;= 60"</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video search --image ./query.jpg --mode visual --filter &quot;start_s >= 60&quot;">Copy</button>
+              </div>
+              <p>Encodes either a text prompt or an uploaded image with SigLIP 2 and queries <code>visual_embedding</code> directly using cosine similarity. Great for finding shots even when nobody mentions them aloud.</p>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">multi &middot; weighted RRF blend</div>
+            <div class="card-body">
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video search "soldering switches" \
+  --mode multi \
+  --visual-weight 0.4</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video search &quot;soldering switches&quot; --mode multi --visual-weight 0.4">Copy</button>
+              </div>
+              <p>Blends the e5 text ranking and the SigLIP 2 visual ranking using weighted RRF, then rescales fused scores into <code>(0, 1]</code> so scores stay comparable across modes while keeping raw contributions in <code>components</code>.</p>
+            </div>
+          </article>
+        </div>
+
+        <p class="small center search-foot">
+          Vector search always passes <code>.metric("cosine")</code> explicitly so brute-force queries on small stores match cosine IVF indexes on large ones.
+        </p>
+      </div>
+    </section>
+
+    <!-- Pipeline & Storage ------------------------------------------------>
+    <section class="section" id="pipeline" aria-labelledby="pipeline-title">
+      <div class="wrap">
+        <header class="section-head">
+          <h2 id="pipeline-title">From raw videos to searchable LanceDB tables</h2>
+          <p>An eight-stage ingest pipeline writes three clean tables. Switch views to inspect each stage or the underlying schema.</p>
+        </header>
+
+        <div class="segmented js-only" role="tablist" aria-label="Architecture view">
+          <button type="button" role="tab" id="tab-pipeline" aria-controls="panel-pipeline" aria-selected="true">Ingest pipeline</button>
+          <button type="button" role="tab" id="tab-storage" aria-controls="panel-storage" aria-selected="false">LanceDB storage</button>
+        </div>
+
+        <div class="arch-panels">
+          <div class="arch-panel" id="panel-pipeline" role="tabpanel" aria-labelledby="tab-pipeline">
+            <div class="stage-strip" role="group" aria-label="Pipeline stages">
+              <button type="button" class="stage-btn" data-stage="probe" aria-pressed="true">
+                <span class="stage-num">01</span>
+                <span class="stage-name">Probe</span>
+                <span class="stage-role">ffprobe &amp; skip check</span>
+              </button>
+              <button type="button" class="stage-btn" data-stage="transcribe" aria-pressed="false">
+                <span class="stage-num">02</span>
+                <span class="stage-name">Transcribe</span>
+                <span class="stage-role">faster-whisper</span>
+              </button>
+              <button type="button" class="stage-btn" data-stage="segment" aria-pressed="false">
+                <span class="stage-num">03</span>
+                <span class="stage-name">Segment</span>
+                <span class="stage-role">windowing &amp; snap</span>
+              </button>
+              <button type="button" class="stage-btn" data-stage="clip" aria-pressed="false">
+                <span class="stage-num">04</span>
+                <span class="stage-name">Clip</span>
+                <span class="stage-role">precise MP4 cut</span>
+              </button>
+              <button type="button" class="stage-btn" data-stage="frame" aria-pressed="false">
+                <span class="stage-num">05</span>
+                <span class="stage-name">Frame</span>
+                <span class="stage-role">JPEG + PIL image</span>
+              </button>
+              <button type="button" class="stage-btn" data-stage="embed_text" aria-pressed="false">
+                <span class="stage-num">06</span>
+                <span class="stage-name">EmbedText</span>
+                <span class="stage-role">e5 1024-d</span>
+              </button>
+              <button type="button" class="stage-btn" data-stage="embed_vision" aria-pressed="false">
+                <span class="stage-num">07</span>
+                <span class="stage-name">EmbedVision</span>
+                <span class="stage-role">SigLIP 2 1152-d</span>
+              </button>
+              <button type="button" class="stage-btn" data-stage="write" aria-pressed="false">
+                <span class="stage-num">08</span>
+                <span class="stage-name">Write</span>
+                <span class="stage-role">atomic upsert</span>
+              </button>
+            </div>
+
+            <article class="card stage-detail" aria-live="polite">
+              <div class="card-head" id="stage-detail-head">Stage 01 &middot; ProbeStage (probe.py)</div>
+              <div class="card-body">
+                <div>
+                  <h3 id="stage-detail-title">Inspect container metadata and short-circuit repeats</h3>
+                  <p id="stage-detail-desc">Runs <code>ffprobe</code> to read duration, frame rate, resolution, codec, and byte size. If the video is already stored with matching <code>segment_seconds</code> and <code>overlap_seconds</code> (unless <code>--force</code>), sets <code>ctx.skipped = True</code> so every downstream stage skips cleanly.</p>
+                </div>
+                <dl class="stage-meta">
+                  <div>
+                    <dt>Reads</dt>
+                    <dd id="stage-detail-in"><code>ctx.path</code>, existing <code>videos</code> row</dd>
+                  </div>
+                  <div>
+                    <dt>Writes</dt>
+                    <dd id="stage-detail-out"><code>ctx.meta</code>, <code>ctx.skipped</code></dd>
+                  </div>
+                </dl>
+              </div>
+            </article>
+          </div>
+
+          <div class="arch-panel" id="panel-storage" role="tabpanel" aria-labelledby="tab-storage" hidden>
+            <div class="table-grid">
+              <article class="card">
+                <div class="card-head">videos</div>
+                <div class="card-body">
+                  <p class="small">One row per indexed source file.</p>
+                  <ul class="schema-cols">
+                    <li><span>video_id</span><span>sha256[:16]</span></li>
+                    <li><span>source_path, relative_path</span><span>string</span></li>
+                    <li><span>duration_s, fps</span><span>float32</span></li>
+                    <li><span>width, height, codec</span><span>int32 / str</span></li>
+                    <li><span>segment_seconds, overlap_seconds</span><span>float32</span></li>
+                    <li><span>transcript_full</span><span>string</span></li>
+                  </ul>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">segments</div>
+                <div class="card-body">
+                  <p class="small">One searchable row per time window.</p>
+                  <ul class="schema-cols">
+                    <li><span>segment_id</span><span>vid:idx</span></li>
+                    <li><span>start_s, end_s, keyframe_t_s</span><span>float32</span></li>
+                    <li><span>text</span><span>string &middot; FTS</span></li>
+                    <li><span>text_embedding</span><span>float32[1024]</span></li>
+                    <li><span>visual_embedding</span><span>float32[1152]</span></li>
+                    <li><span>clip_bytes, keyframe_jpeg</span><span>Blob V2/V1</span></li>
+                  </ul>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">_metadata</div>
+                <div class="card-body">
+                  <p class="small">Key/value guardrails for the store.</p>
+                  <ul class="schema-cols">
+                    <li><span>text_embed_model</span><span>string</span></li>
+                    <li><span>vision_embed_model</span><span>string</span></li>
+                  </ul>
+                  <p class="small" style="margin-top: 14px;">Checked before loading model weights on ingest so switching embedding models (even with the same dimension) fails fast unless <code>--force</code> is passed.</p>
+                </div>
+              </article>
+            </div>
+
+            <div class="storage-note">
+              <strong>Out-of-line Blob V2 storage:</strong> <code>lancedb</code> 0.42+ defaults new tables to Lance file format 2.2 and automatically promotes <code>large_binary</code> columns tagged <code>lance-encoding:blob=true</code> to adaptive <code>lance.blob.v2</code>. Normal reads return lightweight descriptors instead of megabytes of MP4 data; <code>store.read_segment_blob</code> fetches raw bytes via <code>Dataset.take_blobs</code> on both V2 and legacy format 2.1 (V1) stores.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features ---------------------------------------------------------->
+    <section class="section section-alt" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <header class="section-head">
+          <h2 id="features-title">Built for real local workflows</h2>
+          <p>The small engineering details that keep indexed clips accurate and stores consistent as your library grows.</p>
+        </header>
+
+        <div class="feature-grid">
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Frame-accurate clips</h3>
+              <p>Clips and keyframes use two-stage accurate <code>ffmpeg</code> seeking so every playable clip lines up with the transcript text mapped to that window.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Blob V2 out-of-line media</h3>
+              <p>MP4 clips and JPEGs stay out of columnar scans via <code>lance.blob.v2</code> and load on demand only when you click a hit to play it.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Embedding-model guard</h3>
+              <p>Refuses to mix vectors from different text or vision models in the same store &mdash; checked before loading weights &mdash; unless you pass <code>--force</code>.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Idempotent re-ingest</h3>
+              <p>Re-running ingest skips already-indexed files automatically and cleans up stale segments per video whenever you change segment settings.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Auto GPU &amp; CPU routing</h3>
+              <p>Picks CUDA, MPS, or CPU automatically for PyTorch embedders, and maps MPS cleanly to CPU for <code>faster-whisper</code> on Apple Silicon.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Auto-indexing</h3>
+              <p>Builds the FTS index after every successful ingest batch and creates <code>IVF_FLAT</code> or <code>IVF_PQ</code> vector indexes once row count clears the 256-row floor.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quickstart -------------------------------------------------------->
+    <section class="section" id="quickstart" aria-labelledby="quickstart-title">
+      <div class="wrap">
+        <header class="section-head">
+          <h2 id="quickstart-title">Get running in three commands</h2>
+          <p>Requires Python <strong>3.14+</strong>, <code>ffmpeg</code> + <code>ffprobe</code> on your <code>PATH</code>, and <a href="https://docs.astral.sh/uv/">uv</a>.</p>
+        </header>
+
+        <div class="quickstart-grid">
+          <article class="card">
+            <div class="card-head">1 &middot; Install</div>
+            <div class="card-body">
+              <p class="platform-meta">Clone the repo and sync the locked Python 3.14 environment.</p>
+              <div class="code-wrap">
+                <pre class="code"><code>git clone https://github.com/justinrmiller/lance-video
+cd lance-video
+uv sync</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="git clone https://github.com/justinrmiller/lance-video && cd lance-video && uv sync">Copy</button>
+              </div>
+              <p class="small">Run <code>uv run pytest -v --cov</code> to execute the 284 unit tests (no model downloads needed).</p>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">2 &middot; Ingest</div>
+            <div class="card-body">
+              <p class="platform-meta">Index a folder of videos into a local LanceDB directory (or <code>s3://&hellip;</code>).</p>
+              <div class="code-wrap">
+                <pre class="code"><code>uv run lance-video ingest ./videos \
+  --segment-seconds 30 \
+  --db-path ./lance-video.db</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="uv run lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db">Copy</button>
+              </div>
+              <p class="small">First run caches Whisper, e5-instruct, and SigLIP 2 weights (~5&ndash;6&nbsp;GB) in <code>~/.cache/huggingface</code>.</p>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">3 &middot; Search &amp; play</div>
+            <div class="card-body">
+              <p class="platform-meta">Launch the three-tab web UI or query straight from the terminal.</p>
+              <div class="code-wrap">
+                <pre class="code"><code>uv run lance-video ui \
+  --db-path ./lance-video.db</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="uv run lance-video ui --db-path ./lance-video.db">Copy</button>
+              </div>
+              <p class="small">Opens at <code>http://127.0.0.1:7860</code>. Also try <code>search</code>, <code>info</code>, and <code>reindex</code>.</p>
+            </div>
+          </article>
+        </div>
+
+        <p class="fineprint center quickstart-foot">
+          Verify blob encoding on any store with <code>uv run python scripts/verify_blob.py --db-path ./lance-video.db</code>.
+          Full flags and architecture notes live in the <a href="https://github.com/justinrmiller/lance-video/tree/main/docs">docs</a>.
+        </p>
+      </div>
+    </section>
+
+    <!-- Not yet ----------------------------------------------------------->
+    <section class="section section-alt" id="not-yet" aria-labelledby="not-yet-title">
+      <div class="wrap narrow">
+        <h2 id="not-yet-title">What it doesn&rsquo;t do (yet)</h2>
+        <ul class="limits">
+          <li><strong>Ingest is sequential per video.</strong> Multi-process parallelism is planned, but the cached model instances aren&rsquo;t yet pickleable across workers.</li>
+          <li><strong>The first real ingest downloads ~5&ndash;6&nbsp;GB of weights</strong> for Whisper, e5-instruct, and SigLIP 2.</li>
+          <li><strong><code>video_id</code> is path-based,</strong> so moving an indexed file orphans its rows until a content-hash ID scheme replaces it.</li>
+          <li><strong>Each query encodes on the fly</strong> (~50&nbsp;ms for e5, ~30&nbsp;ms for SigLIP 2 on warm CPU) &mdash; instant for interactive use, noticeable at high QPS.</li>
+          <li><strong>Python 3.15 isn&rsquo;t supported yet</strong> because <code>onnxruntime</code> 1.32.0 only publishes wheels through Python 3.14.</li>
+        </ul>
+        <p>Found something missing or broken? <a href="https://github.com/justinrmiller/lance-video/issues">Open an issue</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="brand">
+        <img src="assets/favicon.svg" alt="" width="24" height="24">
+        <span>lance-video</span>
+      </div>
+      <ul class="footer-links">
+        <li><a href="https://github.com/justinrmiller/lance-video">Source</a></li>
+        <li><a href="https://github.com/justinrmiller/lance-video/tree/main/docs">Documentation</a></li>
+        <li><a href="https://github.com/justinrmiller/lance-video/blob/main/docs/architecture.md">Architecture</a></li>
+        <li><a href="https://github.com/justinrmiller/lance-video/issues">Report a problem</a></li>
+      </ul>
+      <p class="small">Not affiliated with LanceDB.</p>
+    </div>
+  </footer>
+</body>
+</html>
