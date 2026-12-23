@@ -266,3 +266,26 @@ def test_encode_images_batches_and_validates_batch_size(monkeypatch: pytest.Monk
 
     with pytest.raises(ValueError, match="batch_size"):
         emb.encode_images(images, batch_size=0)
+
+
+def test_encode_images_respects_cancel_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from lance_video.models import IngestCancelled
+
+    instances = _install_fake(monkeypatch)
+    emb = get_vision_embedder(device="cpu")
+    images = [_solid_image((i * 40, 0, 0)) for i in range(3)]
+    ev = threading.Event()
+    model, _proc = instances[0]
+    orig_get = model.get_image_features
+
+    def _cancel_after_first(**kwargs: Any) -> torch.Tensor:
+        out = orig_get(**kwargs)
+        ev.set()
+        return out
+
+    monkeypatch.setattr(model, "get_image_features", _cancel_after_first)
+    with pytest.raises(IngestCancelled):
+        emb.encode_images(images, batch_size=1, cancel_event=ev)
+    assert model.image_feature_calls == 1

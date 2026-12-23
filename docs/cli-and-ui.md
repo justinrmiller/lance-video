@@ -111,13 +111,14 @@ and unit-tested without Gradio (`tests/test_ui_app.py`).
   into the `gr.Video` player above the table.
 
 ### Ingest tab
-Runs the full pipeline from the browser. Point at a directory (or single file),
-set case-insensitive include / exclude globs, **Discover** to preview matches,
-tune the segmentation sliders (including `min_tail_seconds`) and frame sliders,
-then **Run ingest** — a streaming generator yields `(progress, log)` after each
-video. **Cancel** terminates the generator between videos (the in-flight video
-finishes first). The Whisper transcriber loads lazily on first run; the search
-embedders load at app start.
+Runs the full pipeline from the browser. Point at a directory (or single file;
+defaults to `./videos`), set case-insensitive include / exclude globs, **Discover**
+to preview matches, tune the segmentation sliders (including `min_tail_seconds`)
+and frame sliders, then **Run ingest** — a streaming generator yields
+`(progress, log)` as each stage starts and finishes. **Cancel** sets a
+cooperative cancellation flag so the run stops cleanly mid-run before writing
+the in-flight video while keeping already-completed videos indexed. The Whisper
+transcriber loads lazily on first run; the search embedders load at app start.
 
 ### Database tab
 Auto-refreshes when you switch to it. Shows stats markdown (counts, embedding

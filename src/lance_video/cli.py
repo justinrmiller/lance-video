@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import typer
@@ -126,12 +127,37 @@ def ingest(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 
-    typer.echo("loading transcriber model")
+    typer.echo(f"loading transcriber model ({cfg.whisper_model}, device={cfg.device})")
     transcriber = get_transcriber(cfg.whisper_model, device=cfg.device)
-    typer.echo("loading text embedding model")
+    typer.echo(f"loading text embedding model ({cfg.text_embed_model}, device={cfg.device})")
     text_embedder = get_text_embedder(cfg.text_embed_model, device=cfg.device)
-    typer.echo("loading vision embedding model")
+    typer.echo(f"loading vision embedding model ({cfg.vision_embed_model}, device={cfg.device})")
     vision_embedder = get_vision_embedder(cfg.vision_embed_model, device=cfg.device)
+
+    t_batch = time.perf_counter()
+    reported_live = False
+
+    def _echo_result(r: pipeline.ProcessResult) -> None:
+        if r.ok and not r.skipped:
+            typer.echo(f"  ok      {r.path}  ({r.segments_written} segments, {r.elapsed_s:.1f}s)")
+        elif r.skipped:
+            typer.echo(f"  skip    {r.path}  ({r.skip_reason or 'already indexed'})")
+        else:
+            typer.echo(f"  FAILED  {r.path}  {r.error}")
+
+    def _on_video_start(idx: int, total: int, p: Path) -> None:
+        typer.echo(f"[{idx}/{total}] {p}")
+
+    def _on_stage(ev: pipeline.StageProgress) -> None:
+        typer.echo(pipeline.format_stage_event(ev))
+
+    def _on_video_done(_idx: int, _total: int, r: pipeline.ProcessResult) -> None:
+        nonlocal reported_live
+        reported_live = True
+        _echo_result(r)
+
+    def _on_index(summary: str) -> None:
+        typer.echo(f"indexes: {summary}")
 
     batch = pipeline.process_directory(
         path,
@@ -141,19 +167,20 @@ def ingest(
         text_embedder=text_embedder,
         vision_embedder=vision_embedder,
         force=force,
+        on_video_start=_on_video_start,
+        on_stage=_on_stage,
+        on_video_done=_on_video_done,
+        on_index=_on_index,
     )
 
-    for r in batch.results:
-        if r.ok and not r.skipped:
-            typer.echo(f"  ok      {r.path}  ({r.segments_written} segments)")
-        elif r.skipped:
-            typer.echo(f"  skip    {r.path}  ({r.skip_reason or 'already indexed'})")
-        else:
-            typer.echo(f"  FAILED  {r.path}  {r.error}")
+    if not reported_live:
+        for r in batch.results:
+            _echo_result(r)
 
     typer.echo(
         f"done — succeeded={batch.succeeded} skipped={batch.skipped} "
-        f"failed={batch.failed} segments_written={batch.written}"
+        f"failed={batch.failed} segments_written={batch.written} "
+        f"({time.perf_counter() - t_batch:.1f}s)"
     )
     if batch.failed:
         raise typer.Exit(code=2)

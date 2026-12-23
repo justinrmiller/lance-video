@@ -9,7 +9,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from lance_video.device import VALID_DEVICES
-from lance_video.models import Transcript, TranscriptWord
+from lance_video.models import IngestCancelled, Transcript, TranscriptWord
 
 
 class TranscribeError(RuntimeError):
@@ -128,11 +128,19 @@ class WhisperTranscriber:
         self.compute_type = compute_type
         self._model = model
 
-    def transcribe(self, path: Path, *, language: str | None = None) -> Transcript:
+    def transcribe(
+        self,
+        path: Path,
+        *,
+        language: str | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Transcript:
         if not path.exists():
             raise FileNotFoundError(path)
 
         audio = _decode_audio_ffmpeg(path)
+        if cancel_event is not None and cancel_event.is_set():
+            raise IngestCancelled("ingest cancelled")
         if audio is None or audio.size == 0:
             return Transcript(words=[], language=None)
 
@@ -144,6 +152,8 @@ class WhisperTranscriber:
 
         words: list[TranscriptWord] = []
         for seg in segments_iter:
+            if cancel_event is not None and cancel_event.is_set():
+                raise IngestCancelled("ingest cancelled")
             seg_words = getattr(seg, "words", None) or []
             for w in seg_words:
                 if w.start is None or w.end is None:

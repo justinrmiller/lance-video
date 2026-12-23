@@ -335,3 +335,37 @@ def test_map_text_to_window_zero_duration_words() -> None:
 def test_get_transcriber_rejects_unknown_device() -> None:
     with pytest.raises(ValueError, match="unknown device"):
         get_transcriber("small.en", device="tpu")
+
+
+def test_transcribe_cancel_event_stops_after_decode_and_between_segments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import threading
+
+    from lance_video.models import IngestCancelled
+
+    media = tmp_path / "sample.mp4"
+    media.write_bytes(b"placeholder")
+    instances = _install_fake(monkeypatch, stub_decode=True)
+    transcriber = get_transcriber()
+
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(IngestCancelled):
+        transcriber.transcribe(media, cancel_event=ev)
+    assert instances[0].calls == []
+
+    # Cancel raised between segment yields.
+    ev2 = threading.Event()
+
+    def _two_segs(_audio: Any, **_kwargs: object) -> tuple[Any, _FakeInfo]:
+        def _gen() -> Any:
+            yield _FakeSegment([_FakeWord("first", 0.0, 0.5)])
+            ev2.set()
+            yield _FakeSegment([_FakeWord("second", 0.5, 1.0)])
+
+        return _gen(), _FakeInfo()
+
+    monkeypatch.setattr(instances[0], "transcribe", _two_segs)
+    with pytest.raises(IngestCancelled):
+        transcriber.transcribe(media, cancel_event=ev2)

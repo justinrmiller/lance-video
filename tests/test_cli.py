@@ -75,6 +75,10 @@ def test_ingest_end_to_end_with_injected_fakes(
         ],
     )
     assert result.exit_code == 0, result.stdout
+    assert "[1/1]" in result.stdout
+    assert "[1/8] probe" in result.stdout
+    assert "[8/8] write" in result.stdout
+    assert "indexes:" in result.stdout
     assert "succeeded=1" in result.stdout
     assert "segments_written=5" in result.stdout
     assert db_path.exists()

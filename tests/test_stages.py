@@ -373,3 +373,117 @@ def test_write_stage_failure_does_not_leave_orphan_video_row(
     with pytest.raises(RuntimeError, match="segment write failed"):
         WriteStage().run(ctx)
     assert ctx.tables.videos.count_rows() == 0
+
+
+def test_stage_notes_populated(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lance_video import stages as stages_mod
+    from lance_video.stages import ClipStage, FrameStage
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    probe_res = ProbeStage().run(ctx)
+    assert probe_res.note is not None
+    assert "320x240" in probe_res.note
+    assert "h264" in probe_res.note
+
+    # Transcribe with language.
+    tr_res = TranscribeStage().run(ctx)
+    assert tr_res.note is not None and "words (" in tr_res.note
+
+    # Transcribe silent (0 words, no language).
+    class _SilentTranscriber:
+        def transcribe(self, _path: Path) -> Transcript:
+            return Transcript(words=[], language=None)
+
+    ctx.transcriber = _SilentTranscriber()  # type: ignore[assignment]
+    silent_res = TranscribeStage().run(ctx)
+    assert silent_res.note == "0 words (no speech/audio)"
+
+    # Transcribe with words and no language.
+    class _NoLangTranscriber:
+        def transcribe(self, _path: Path) -> Transcript:
+            return Transcript(words=[TranscriptWord(word="hi", start=0.0, end=0.5)], language=None)
+
+    ctx.transcriber = _NoLangTranscriber()  # type: ignore[assignment]
+    nolang_res = TranscribeStage().run(ctx)
+    assert nolang_res.note == "1 words"
+
+    seg_res = SegmentStage().run(ctx)
+    assert seg_res.note == "5 segments"
+
+    # ClipStage KB and MB formatting.
+    monkeypatch.setattr(stages_mod.clipper, "extract_clip_bytes", lambda *_a, **_kw: b"x" * 2048)
+    clip_kb = ClipStage().run(ctx)
+    assert clip_kb.note == "5 clips (10.0 KB)"
+
+    monkeypatch.setattr(
+        stages_mod.clipper, "extract_clip_bytes", lambda *_a, **_kw: b"x" * (300 * 1024)
+    )
+    clip_mb = ClipStage().run(ctx)
+    assert clip_mb.note is not None and "MB)" in clip_mb.note
+
+    frame_res = FrameStage().run(ctx)
+    assert frame_res.note == "5 keyframes"
+
+    et_res = EmbedTextStage().run(ctx)
+    assert et_res.note == "5 text vectors"
+
+    ev_res = EmbedVisionStage().run(ctx)
+    assert ev_res.note == "5 visual vectors"
+
+    # Probe force note includes video summary.
+    ctx.force = True
+    force_res = ProbeStage().run(ctx)
+    assert force_res.note is not None and "320x240" in force_res.note
+
+
+def test_stages_respect_cancel_event(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from PIL import Image
+
+    from lance_video.models import IngestCancelled
+    from lance_video.stages import ClipStage, FrameStage
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ProbeStage().run(ctx)
+    ev = threading.Event()
+    ev.set()
+    ctx.cancel_event = ev
+
+    # TranscribeStage forwards cancel_event only for WhisperTranscriber instances.
+    called_cancel: list[object] = []
+
+    def _cancel_transcribe(
+        _path: Path, *, cancel_event: threading.Event | None = None
+    ) -> Transcript:
+        called_cancel.append(cancel_event)
+        raise IngestCancelled("stopped")
+
+    monkeypatch.setattr(ctx.transcriber, "transcribe", _cancel_transcribe)
+    with pytest.raises(IngestCancelled):
+        TranscribeStage().run(ctx)
+    assert called_cancel == [ev]
+
+    ctx.cancel_event = None
+    monkeypatch.undo()
+    TranscribeStage().run(ctx)
+    SegmentStage().run(ctx)
+    ctx.cancel_event = ev
+
+    with pytest.raises(IngestCancelled):
+        ClipStage().run(ctx)
+    with pytest.raises(IngestCancelled):
+        FrameStage().run(ctx)
+
+    # Also test EmbedVisionStage forwards cancel_event to SigLIPEmbedder.
+    ev_vis = threading.Event()
+    ev_vis.set()
+    ctx.cancel_event = ev_vis
+    for s in ctx.segments:
+        s.frame_image = Image.new("RGB", (8, 8))
+    with pytest.raises(IngestCancelled):
+        EmbedVisionStage().run(ctx)

@@ -71,7 +71,7 @@ Detailed reference docs live in [`docs/`](docs/README.md):
 git clone https://github.com/justinrmiller/lance-video.git
 cd lance-video
 uv sync
-uv run pytest -v     # 337 passed, 6 skipped
+uv run pytest -v     # 349 passed, 6 skipped
 ```
 
 ### Ingest
@@ -113,9 +113,9 @@ The UI is a Gradio 6 Blocks app styled with a restrained neutral dark/light them
 - **Inline clip playback** — click a row; the segment's `clip_bytes` blob column is read out, written to a tempfile, and fed to the `<video>` player with autoplay.
 
 **Ingest** — run the full pipeline from the browser.
-- Point at a videos directory (or single file), set case-insensitive include / exclude globs, hit **Discover** to preview the file list.
+- Point at a videos directory (or single file; defaults to `./videos`), set case-insensitive include / exclude globs, hit **Discover** to preview the file list.
 - All `SegmentationConfig` (including `min_tail_seconds`) and `FrameSamplingConfig` knobs from the CLI, plus `--force`, are exposed as sliders / checkboxes.
-- **Run ingest** kicks off a streaming generator that yields after each video: a live progress bar and a growing log keep you informed. **Cancel** terminates the generator (in-flight video finishes before the cancellation takes effect).
+- **Run ingest** kicks off a streaming generator that updates a live progress bar and growing log as each stage starts and finishes. **Cancel** stops cleanly mid-run before writing the in-flight video while keeping already-finished videos indexed.
 - The Whisper transcriber loads lazily on first run; the search embedders load at app start.
 
 **Database** — administer the LanceDB store (auto-refreshes when you switch to the tab).
@@ -163,7 +163,7 @@ lance-video/
 │   ├── store.py                   # LanceDB connect / URI helpers / upsert / blob reads
 │   ├── transcribe.py              # ffmpeg audio decode + faster-whisper + map_text_to_window
 │   └── ui_app.py                  # Gradio 6 Blocks app, neutral theme, Guide tab, pure helpers
-└── tests/                         # 337 tests (+ 6 opt-in integration tests)
+└── tests/                         # 349 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -183,7 +183,7 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                                                              # 337 passed, 6 skipped
+uv run pytest -v                                                              # 349 passed, 6 skipped
 uv run ruff check src tests scripts lance-video-landing-site/make_assets.py   # lint
 uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py  # formatting gate
 uv run ty check                                                               # static type check (Astral's `ty`)

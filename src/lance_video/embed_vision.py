@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from lance_video.device import resolve_device
+from lance_video.models import IngestCancelled
 from lance_video.schema import VISION_EMBED_DIM
 
 __all__ = [
@@ -86,6 +87,7 @@ class SigLIPEmbedder:
         images: list[Image.Image | bytes],
         *,
         batch_size: int = 32,
+        cancel_event: threading.Event | None = None,
     ) -> np.ndarray:
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
@@ -96,6 +98,8 @@ class SigLIPEmbedder:
 
         chunks: list[np.ndarray] = []
         for start in range(0, len(images), batch_size):
+            if cancel_event is not None and cancel_event.is_set():
+                raise IngestCancelled("ingest cancelled")
             batch = [_to_pil(img) for img in images[start : start + batch_size]]
             inputs = self._processor(images=batch, return_tensors="pt").to(self.device)
             with torch.no_grad():

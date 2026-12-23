@@ -341,3 +341,166 @@ def test_search_text_after_ingest_uses_fts_leg(ingest_root: Path, tmp_path: Path
     # the vector leg legitimately won't have an `fts` component; what
     # matters is that the FTS query *ran*.)
     assert any("fts" in h.components for h in hits)
+
+
+def test_format_stage_event_variants() -> None:
+    from lance_video.pipeline import StageProgress, format_stage_event
+
+    p = Path("/v.mp4")
+    start = StageProgress(p, "probe", 1, 8, "start")
+    assert format_stage_event(start) == "  [1/8] probe ..."
+    done_note = StageProgress(p, "probe", 1, 8, "done", elapsed_s=0.24, note="10.0s, 320x240 h264")
+    assert format_stage_event(done_note) == "  [1/8] probe — 10.0s, 320x240 h264 (0.2s)"
+    done_plain = StageProgress(p, "write", 8, 8, "done", elapsed_s=1.0)
+    assert format_stage_event(done_plain) == "  [8/8] write (1.0s)"
+
+
+def test_stream_process_video_and_directory_callbacks(ingest_root: Path, tmp_path: Path) -> None:
+    from lance_video.pipeline import ProcessResult, StageProgress, stream_process_video
+
+    cfg = _build_config(tmp_path, segment_seconds=2.0)
+    db = store.connect(cfg.db_path)
+    tables = store.ensure_tables(db)
+
+    video = sorted(ingest_root.rglob("*.mp4"))[0]
+    events = list(
+        stream_process_video(
+            video,
+            ingest_root,
+            cfg,
+            tables,
+            transcriber=fake_transcriber(),
+            text_embedder=fake_text_embedder(),
+            vision_embedder=fake_vision_embedder(),
+        )
+    )
+    stage_events = [e for e in events if isinstance(e, StageProgress)]
+    results = [e for e in events if isinstance(e, ProcessResult)]
+    assert len(stage_events) == 16  # start + done for 8 stages
+    assert len(results) == 1 and results[0].ok and results[0].elapsed_s >= 0.0
+
+    # Second run skips right after probe.
+    skip_events = list(
+        stream_process_video(
+            video,
+            ingest_root,
+            cfg,
+            tables,
+            transcriber=fake_transcriber(),
+            text_embedder=fake_text_embedder(),
+            vision_embedder=fake_vision_embedder(),
+        )
+    )
+    assert [e.stage_name for e in skip_events if isinstance(e, StageProgress)] == ["probe", "probe"]
+    assert isinstance(skip_events[-1], ProcessResult) and skip_events[-1].skipped
+
+    # Corrupt file yields ProcessResult(ok=False).
+    bad = ingest_root / "broken.mp4"
+    bad.write_bytes(b"not a video")
+    fail_events = list(
+        stream_process_video(
+            bad,
+            ingest_root,
+            cfg,
+            tables,
+            transcriber=fake_transcriber(),
+            text_embedder=fake_text_embedder(),
+            vision_embedder=fake_vision_embedder(),
+        )
+    )
+    assert isinstance(fail_events[-1], ProcessResult) and not fail_events[-1].ok
+    bad.unlink()
+
+    # process_directory invokes all callbacks.
+    starts: list[tuple[int, int, str]] = []
+    stages_seen: list[StageProgress] = []
+    dones: list[tuple[int, int, ProcessResult]] = []
+    indexes: list[str] = []
+    process_directory(
+        ingest_root,
+        cfg,
+        tables,
+        transcriber=fake_transcriber(),
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+        on_video_start=lambda i, n, p: starts.append((i, n, p.name)),
+        on_stage=stages_seen.append,
+        on_video_done=lambda i, n, r: dones.append((i, n, r)),
+        on_index=indexes.append,
+    )
+    assert len(starts) == 2
+    assert len(dones) == 2
+    assert stages_seen
+    assert len(indexes) == 1 and "fts_text=" in indexes[0]
+
+
+def test_stream_process_video_propagates_cancel_and_preserves_skip(
+    ingest_root: Path, tmp_path: Path
+) -> None:
+    import threading
+
+    from lance_video.models import IngestCancelled
+    from lance_video.pipeline import ProcessResult, stream_process_video
+    from lance_video.stages import PipelineContext, StageResult
+
+    cfg = _build_config(tmp_path, segment_seconds=2.0)
+    db = store.connect(cfg.db_path)
+    tables = store.ensure_tables(db)
+    video = sorted(ingest_root.rglob("*.mp4"))[0]
+
+    # Cancelled before first stage propagates IngestCancelled instead of ProcessResult(ok=False).
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(IngestCancelled):
+        list(
+            stream_process_video(
+                video,
+                ingest_root,
+                cfg,
+                tables,
+                transcriber=fake_transcriber(),
+                text_embedder=fake_text_embedder(),
+                vision_embedder=fake_vision_embedder(),
+                cancel_event=ev,
+            )
+        )
+
+    # If Probe sets skipped=True while cancel_event is set during probe, skip wins.
+    ev_skip = threading.Event()
+
+    class _SkipAndCancelProbe:
+        name = "probe"
+
+        def is_ready(self, ctx: PipelineContext) -> bool:
+            return True
+
+        def run(self, ctx: PipelineContext) -> StageResult:
+            ctx.skipped = True
+            ctx.skip_reason = "already indexed"
+            ev_skip.set()
+            return StageResult(ok=True, skipped=True, note="already indexed")
+
+    class _UnreadyStage:
+        name = "transcribe"
+
+        def is_ready(self, ctx: PipelineContext) -> bool:
+            return not ctx.skipped
+
+        def run(self, ctx: PipelineContext) -> StageResult:  # pragma: no cover
+            raise AssertionError("should not run")
+
+    events = list(
+        stream_process_video(
+            video,
+            ingest_root,
+            cfg,
+            tables,
+            transcriber=fake_transcriber(),
+            text_embedder=fake_text_embedder(),
+            vision_embedder=fake_vision_embedder(),
+            stages=[_SkipAndCancelProbe(), _UnreadyStage()],
+            cancel_event=ev_skip,
+        )
+    )
+    assert isinstance(events[-1], ProcessResult)
+    assert events[-1].ok and events[-1].skipped

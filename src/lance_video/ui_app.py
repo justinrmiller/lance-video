@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import logging
 import tempfile
+import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +50,7 @@ from lance_video.embed_vision import (
     SigLIPEmbedder,
     get_vision_embedder,
 )
+from lance_video.models import IngestCancelled
 from lance_video.transcribe import WhisperTranscriber, get_transcriber
 
 logger = logging.getLogger(__name__)
@@ -400,7 +403,7 @@ def guide_markdown() -> str:
         "### Ingest\n"
         "Index a folder of videos (or a single file) straight from the browser.\n\n"
         "- **Videos directory**: Path to a folder or a single video file on the machine "
-        "running the app.\n"
+        "running the app (defaults to `./videos`).\n"
         "- **Include / Exclude globs**: Comma-separated filename patterns (for example "
         "`*.mp4,*.mov`). Matching is case-insensitive, so `CLIP.MOV` still matches `*.mov`.\n"
         "- **Discover**: Previews matching files and sizes without probing or modifying the "
@@ -419,9 +422,10 @@ def guide_markdown() -> str:
         "- **`--force`**: Re-indexes videos even if they are already in the store with the "
         "same segmentation settings (and overrides the embedding-model mismatch guard).\n"
         "- **Run ingest / Cancel**: Processes videos one at a time, streaming progress and "
-        "logs after each file. Whisper loads lazily on the first ingest (the search embedders "
-        "load at app start), and search indexes are ensured automatically afterward. "
-        "**Cancel** stops cleanly after the current video finishes.\n\n"
+        "per-stage logs as each step starts and finishes. Whisper loads lazily on the first "
+        "ingest (the search embedders load at app start), and search indexes are ensured "
+        "automatically afterward. **Cancel** stops cleanly mid-run before writing the "
+        "in-flight video while keeping already-finished videos indexed.\n\n"
         "---\n\n"
         "### Database\n"
         "Inspect what is stored and run maintenance actions. This tab refreshes automatically "
@@ -574,13 +578,16 @@ def run_ingest_streaming(
     include: tuple[str, ...] = DEFAULT_INCLUDE,
     exclude: tuple[str, ...] = (),
     force: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[tuple[float, str]]:
-    """Yield `(progress_fraction, log_text)` after each video.
+    """Yield `(progress_fraction, log_text)` throughout an ingest run.
 
     Gradio wires this as a streaming generator: every yield updates the UI's
-    progress slider and log textbox. The Cancel button is registered with
-    `cancels=[run_event]`, so Gradio terminates the generator between yields
-    — no custom cancellation Event needed.
+    progress slider and log textbox. Cancellation is cooperative via
+    `cancel_event` (avoiding Gradio's abrupt `/cancel` iterator teardown):
+    when set, the run stops cleanly between stages/segments/batches before
+    writing the in-flight video, indexes any completed videos, and emits a
+    `cancelled — ...` summary without raising.
 
     All embedder model identifiers are taken from `ctx` (which resolves them
     from the persisted `_metadata` row when the store is non-empty), and
@@ -636,49 +643,118 @@ def run_ingest_streaming(
         yield 1.0, f"ingest aborted: {exc}"
         return
 
-    transcriber = ctx.get_transcriber()
+    def _is_cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
 
-    log: list[str] = [f"discovered {len(paths)} video(s) under {root}"]
+    t_batch = time.perf_counter()
+    log: list[str] = [
+        f"discovered {len(paths)} video(s) under {root}",
+        f"config: segment={cfg.segmentation.segment_seconds}s "
+        f"overlap={cfg.segmentation.overlap_seconds}s "
+        f"merge_short_tail={cfg.segmentation.merge_short_tail} "
+        f"(min_tail={cfg.segmentation.min_tail_seconds}s) "
+        f"snap={cfg.segmentation.sentence_snap_tolerance_seconds}s "
+        f"force={force}",
+        f"loading whisper model ({ctx.whisper_model}, device={ctx.device})...",
+    ]
+    yield 0.0, "\n".join(log)
+
     n_ok = 0
     n_skip = 0
     n_fail = 0
     n_segments = 0
-    yield 0.0, "\n".join(log)
+    last_frac = 0.0
+    cancelled = False
 
-    for i, path in enumerate(paths):
-        result = pipeline.process_video(
-            path,
-            root,
-            cfg,
-            ctx.tables,
-            transcriber=transcriber,
-            text_embedder=ctx.text_embedder,
-            vision_embedder=ctx.vision_embedder,
-            force=force,
-        )
-        if result.ok and not result.skipped:
-            n_ok += 1
-            n_segments += result.segments_written
-            log.append(f"  ok      {path.name}  ({result.segments_written} segments)")
-        elif result.skipped:
-            n_skip += 1
-            log.append(f"  skip    {path.name}  ({result.skip_reason or 'already indexed'})")
+    if _is_cancelled():
+        log[-1] = "cancelled before loading whisper model"
+        cancelled = True
+    else:
+        t_load = time.perf_counter()
+        transcriber = ctx.get_transcriber()
+        log[-1] = f"whisper ready ({ctx.whisper_model}, {time.perf_counter() - t_load:.1f}s)"
+        yield 0.0, "\n".join(log)
+
+        if _is_cancelled():
+            cancelled = True
         else:
-            n_fail += 1
-            log.append(f"  FAILED  {path.name}  {result.error}")
-        yield (i + 1) / len(paths), "\n".join(log)
+            for i, path in enumerate(paths):
+                if _is_cancelled():
+                    cancelled = True
+                    break
+                log.append(f"[{i + 1}/{len(paths)}] {path.name}")
+                last_frac = i / len(paths)
+                yield last_frac, "\n".join(log)
+
+                result: pipeline.ProcessResult | None = None
+                try:
+                    for event in pipeline.stream_process_video(
+                        path,
+                        root,
+                        cfg,
+                        ctx.tables,
+                        transcriber=transcriber,
+                        text_embedder=ctx.text_embedder,
+                        vision_embedder=ctx.vision_embedder,
+                        force=force,
+                        cancel_event=cancel_event,
+                    ):
+                        if isinstance(event, pipeline.StageProgress):
+                            if event.phase == "start":
+                                log.append(pipeline.format_stage_event(event))
+                                last_frac = (i + (event.stage_index - 1) / event.stage_total) / len(
+                                    paths
+                                )
+                            else:
+                                log[-1] = pipeline.format_stage_event(event)
+                                last_frac = (i + event.stage_index / event.stage_total) / len(paths)
+                            yield last_frac, "\n".join(log)
+                        else:
+                            result = event
+                except IngestCancelled:
+                    if log and log[-1].endswith(" ..."):
+                        log[-1] = f"{log[-1].removesuffix(' ...')} — cancelled"
+                    log.append(f"  cancelled  {path.name}  (stopped before write)")
+                    cancelled = True
+                    break
+
+                assert result is not None
+                if result.ok and not result.skipped:
+                    n_ok += 1
+                    n_segments += result.segments_written
+                    log.append(
+                        f"  ok      {path.name}  ({result.segments_written} segments, "
+                        f"{result.elapsed_s:.1f}s)"
+                    )
+                elif result.skipped:
+                    n_skip += 1
+                    log.append(
+                        f"  skip    {path.name}  ({result.skip_reason or 'already indexed'})"
+                    )
+                else:
+                    n_fail += 1
+                    log.append(f"  FAILED  {path.name}  {result.error}")
+                last_frac = (i + 1) / len(paths)
+                yield last_frac, "\n".join(log)
 
     if n_ok > 0:
+        log.append("building/checking search indexes...")
+        yield (last_frac if cancelled else 0.99), "\n".join(log)
+        t_idx = time.perf_counter()
         idx_status = search_mod.ensure_indexes(ctx.tables, replace=False)
-        log.append(
+        log[-1] = (
             f"  indexes: fts_text={idx_status.fts_text} "
-            f"vec_text={idx_status.vec_text} vec_visual={idx_status.vec_visual}"
+            f"vec_text={idx_status.vec_text} vec_visual={idx_status.vec_visual} "
+            f"({time.perf_counter() - t_idx:.1f}s)"
         )
 
+    status_label = "cancelled" if cancelled else "done"
+    final_frac = last_frac if cancelled else 1.0
     log.append(
-        f"done — succeeded={n_ok} skipped={n_skip} failed={n_fail} segments_written={n_segments}"
+        f"{status_label} — succeeded={n_ok} skipped={n_skip} failed={n_fail} "
+        f"segments_written={n_segments} ({time.perf_counter() - t_batch:.1f}s)"
     )
-    yield 1.0, "\n".join(log)
+    yield final_frac, "\n".join(log)
 
 
 # -- Gradio app ---------------------------------------------------------------
@@ -761,6 +837,10 @@ def build_app(ctx: AppContext) -> Any:
         )
 
     # -- Ingest tab callbacks --
+    ingest_cancel = threading.Event()
+    ingest_lock = threading.Lock()
+    ingest_running = False
+
     def _on_discover(root: str, include: str, exclude: str) -> list[list[Any]]:
         root_str = (root or "").strip()
         inc = tuple(p.strip() for p in (include or "").split(",") if p.strip()) or DEFAULT_INCLUDE
@@ -784,27 +864,48 @@ def build_app(ctx: AppContext) -> Any:
         frame_max_long_edge: int,
         force: bool,
     ) -> Iterator[tuple[float, str]]:
-        root_str = (root or "").strip()
-        if not root_str:
-            yield 1.0, "no path provided"
-            return
-        inc = tuple(p.strip() for p in (include or "").split(",") if p.strip()) or DEFAULT_INCLUDE
-        exc = tuple(p.strip() for p in (exclude or "").split(",") if p.strip())
-        yield from run_ingest_streaming(
-            ctx,
-            Path(root_str),
-            segment_seconds=segment_seconds,
-            overlap_seconds=overlap_seconds,
-            merge_short_tail=merge_short_tail,
-            min_tail_seconds=min_tail_seconds,
-            sentence_snap_tolerance=sentence_snap_tolerance,
-            frame_position=frame_position,
-            frame_jpeg_quality=frame_jpeg_quality,
-            frame_max_long_edge=frame_max_long_edge,
-            include=inc,
-            exclude=exc,
-            force=force,
-        )
+        nonlocal ingest_running
+        with ingest_lock:
+            ingest_running = True
+            ingest_cancel.clear()
+        try:
+            root_str = (root or "").strip()
+            if not root_str:
+                yield 1.0, "no path provided"
+                return
+            inc = (
+                tuple(p.strip() for p in (include or "").split(",") if p.strip()) or DEFAULT_INCLUDE
+            )
+            exc = tuple(p.strip() for p in (exclude or "").split(",") if p.strip())
+            yield from run_ingest_streaming(
+                ctx,
+                Path(root_str),
+                segment_seconds=segment_seconds,
+                overlap_seconds=overlap_seconds,
+                merge_short_tail=merge_short_tail,
+                min_tail_seconds=min_tail_seconds,
+                sentence_snap_tolerance=sentence_snap_tolerance,
+                frame_position=frame_position,
+                frame_jpeg_quality=frame_jpeg_quality,
+                frame_max_long_edge=frame_max_long_edge,
+                include=inc,
+                exclude=exc,
+                force=force,
+                cancel_event=ingest_cancel,
+            )
+        finally:
+            with ingest_lock:
+                ingest_running = False
+
+    def _on_cancel() -> None:
+        with ingest_lock:
+            active = ingest_running
+            if active:
+                ingest_cancel.set()
+        if active:
+            gr.Info("Cancelling ingest…")
+        else:
+            gr.Info("No ingest is currently running.")
 
     # Theme and css moved from Blocks() to launch() in Gradio 6.x — see `launch`,
     # which hides the footer there.
@@ -904,11 +1005,12 @@ def build_app(ctx: AppContext) -> Any:
             with gr.Tab("Ingest"):
                 gr.Markdown(
                     "Walk a directory, run the full pipeline (transcribe → segment → "
-                    "embed → write to LanceDB). Cancel mid-run if needed; in-flight "
-                    "videos finish before the cancellation takes effect."
+                    "embed → write to LanceDB). Cancel stops cleanly mid-run before writing "
+                    "the in-flight video while keeping already-finished videos indexed."
                 )
                 ingest_root = gr.Textbox(
                     label="Videos directory",
+                    value="./videos",
                     placeholder="./videos",
                     lines=1,
                 )
@@ -971,8 +1073,10 @@ def build_app(ctx: AppContext) -> Any:
                 )
                 log_out = gr.Textbox(
                     label="Log",
-                    lines=14,
+                    lines=18,
+                    max_lines=30,
                     interactive=False,
+                    autoscroll=True,
                 )
 
                 discover_btn.click(
@@ -981,7 +1085,7 @@ def build_app(ctx: AppContext) -> Any:
                     outputs=[discover_table],
                 )
 
-                ingest_event = run_btn.click(
+                run_btn.click(
                     fn=_on_ingest,
                     inputs=[
                         ingest_root,
@@ -999,7 +1103,13 @@ def build_app(ctx: AppContext) -> Any:
                     ],
                     outputs=[progress_out, log_out],
                 )
-                cancel_btn.click(fn=None, inputs=None, outputs=None, cancels=[ingest_event])
+                cancel_btn.click(
+                    fn=_on_cancel,
+                    inputs=None,
+                    outputs=None,
+                    concurrency_limit=None,
+                    show_progress="hidden",
+                )
 
             # ========================== DATABASE ==========================
             with gr.Tab("Database") as database_tab:

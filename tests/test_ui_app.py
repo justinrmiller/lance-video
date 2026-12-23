@@ -770,6 +770,14 @@ def test_guide_markdown_and_tab_present(ctx: AppContext) -> None:
     ]
     assert tab_labels == ["Search", "Ingest", "Database", "Guide"]
 
+    ingest_inputs = [
+        block
+        for block in demo.blocks.values()
+        if isinstance(block, gr.Textbox) and getattr(block, "label", None) == "Videos directory"
+    ]
+    assert len(ingest_inputs) == 1
+    assert ingest_inputs[0].value == "./videos"
+
 
 def test_selected_video_id_from_table_formats() -> None:
     import pandas as pd
@@ -801,18 +809,8 @@ def test_play_clip_empty_blob_returns_none(
 
 
 def test_run_ingest_streaming_forwards_min_tail_seconds(
-    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path
 ) -> None:
-    import lance_video.ui_app as ui_app
-
-    seen_min_tails: list[float] = []
-    orig_process = ui_app.pipeline.process_video
-
-    def _spy(path, root, cfg, tables, **kw):  # type: ignore[no-untyped-def]
-        seen_min_tails.append(cfg.segmentation.min_tail_seconds)
-        return orig_process(path, root, cfg, tables, **kw)
-
-    monkeypatch.setattr(ui_app.pipeline, "process_video", _spy)
     root = tmp_path / "tail_root"
     root.mkdir()
     shutil.copy(fixture_video, root / "a.mp4")
@@ -826,7 +824,40 @@ def test_run_ingest_streaming_forwards_min_tail_seconds(
             min_tail_seconds=4.5,
         )
     )
-    assert seen_min_tails == [4.5]
+    # 10s fixture with 6s segments has a 4s tail (< 4.5s), merged into 1 segment.
+    assert fresh_ctx.tables.segments.count_rows() == 1
+
+
+def test_run_ingest_streaming_emits_verbose_stage_progress(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path
+) -> None:
+    root = tmp_path / "verbose_root"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "a.mp4")
+
+    yields = list(
+        run_ingest_streaming(
+            fresh_ctx,
+            root,
+            segment_seconds=2.0,
+            merge_short_tail=False,
+            frame_max_long_edge=128,
+            frame_jpeg_quality=60,
+        )
+    )
+    progress_values = [p for p, _ in yields]
+    assert any(0.0 < p < 1.0 for p in progress_values)
+    final_log = yields[-1][1]
+    assert "config:" in final_log
+    assert "whisper ready" in final_log
+    assert "[1/1] a.mp4" in final_log
+    for idx, stage in enumerate(
+        ("probe", "transcribe", "segment", "clip", "frame", "embed_text", "embed_vision", "write"),
+        start=1,
+    ):
+        assert f"[{idx}/8] {stage} —" in final_log
+    assert "indexes:" in final_log
+    assert "s)" in final_log
 
 
 def test_build_context_preserves_remote_uri(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -846,3 +877,143 @@ def test_build_context_preserves_remote_uri(monkeypatch: pytest.MonkeyPatch) -> 
     assert built.db_path == uri
     assert isinstance(built.db_path, str)
     assert connected == [uri]
+
+
+def test_run_ingest_streaming_cancel_before_and_during_whisper(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path
+) -> None:
+    import threading
+
+    root = tmp_path / "cancel_early"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "a.mp4")
+
+    # 1. Pre-set cancel skips get_transcriber() completely.
+    called = False
+
+    def _boom_transcriber() -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("should not load whisper")
+
+    fresh_ctx.get_transcriber = _boom_transcriber  # type: ignore[method-assign]
+    pre_ev = threading.Event()
+    pre_ev.set()
+    yields = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, cancel_event=pre_ev))
+    assert not called
+    final_prog, final_log = yields[-1]
+    assert final_prog == 0.0
+    assert "cancelled before loading whisper model" in final_log
+    assert "cancelled — succeeded=0" in final_log
+
+    # 2. Cancel set while get_transcriber() is running stops before processing any video.
+    mid_ev = threading.Event()
+
+    def _cancel_while_loading() -> object:
+        mid_ev.set()
+        return fake_transcriber()
+
+    fresh_ctx.get_transcriber = _cancel_while_loading  # type: ignore[method-assign]
+    yields2 = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, cancel_event=mid_ev))
+    prog2, log2 = yields2[-1]
+    assert prog2 == 0.0
+    assert "whisper ready" in log2
+    assert "[1/1]" not in log2
+    assert "cancelled — succeeded=0" in log2
+    assert fresh_ctx.tables.videos.count_rows() == 0
+
+
+def test_run_ingest_streaming_cancel_mid_video_indexes_completed(
+    fresh_ctx: AppContext,
+    tmp_path: Path,
+    fixture_video: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from lance_video import clipper
+
+    root = tmp_path / "cancel_mid"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "a.mp4")
+    shutil.copy(fixture_video, root / "b.mp4")
+
+    ev = threading.Event()
+    orig_extract = clipper.extract_clip_bytes
+
+    def _cancel_on_b(path: Path, start_s: float, end_s: float, *, precise: bool = True) -> bytes:
+        if path.name == "b.mp4":
+            ev.set()
+        return orig_extract(path, start_s, end_s, precise=precise)
+
+    monkeypatch.setattr(clipper, "extract_clip_bytes", _cancel_on_b)
+    yields = list(
+        run_ingest_streaming(
+            fresh_ctx,
+            root,
+            segment_seconds=2.0,
+            merge_short_tail=False,
+            frame_max_long_edge=128,
+            frame_jpeg_quality=60,
+            cancel_event=ev,
+        )
+    )
+    final_prog, final_log = yields[-1]
+    assert 0.0 < final_prog < 1.0
+    assert fresh_ctx.tables.videos.count_rows() == 1
+    assert "— cancelled" in final_log
+    assert "cancelled  b.mp4" in final_log
+    assert "indexes:" in final_log
+    assert "cancelled — succeeded=1" in final_log
+
+
+def test_run_ingest_streaming_cancel_during_write_completes_video(
+    fresh_ctx: AppContext,
+    tmp_path: Path,
+    fixture_video: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from lance_video import stages as stages_mod
+
+    root = tmp_path / "cancel_write"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "a.mp4")
+    shutil.copy(fixture_video, root / "b.mp4")
+
+    ev = threading.Event()
+    orig_upsert_video = stages_mod.upsert_video
+
+    def _cancel_on_write(tables: store.StoreTables, row: store.VideoRow) -> None:
+        ev.set()
+        orig_upsert_video(tables, row)
+
+    monkeypatch.setattr(stages_mod, "upsert_video", _cancel_on_write)
+    yields = list(
+        run_ingest_streaming(
+            fresh_ctx,
+            root,
+            segment_seconds=2.0,
+            merge_short_tail=False,
+            frame_max_long_edge=128,
+            frame_jpeg_quality=60,
+            cancel_event=ev,
+        )
+    )
+    final_prog, final_log = yields[-1]
+    assert 0.0 < final_prog < 1.0
+    assert fresh_ctx.tables.videos.count_rows() == 1
+    assert "[2/2]" not in final_log
+    assert "cancelled — succeeded=1" in final_log
+
+
+def test_build_app_cancel_uses_cooperative_handler(ctx: AppContext) -> None:
+    from lance_video.ui_app import build_app
+
+    demo = build_app(ctx)
+    fns = list(demo.fns.values())
+    assert all(not fn.cancels for fn in fns), "expected no Gradio abrupt cancels=[] wiring"
+    assert any(fn.concurrency_limit is None for fn in fns), (
+        "expected Cancel handler to run without concurrency blocking"
+    )
