@@ -483,6 +483,47 @@ def guide_markdown() -> str:
         "up the store in **Database**, and come back to **Guide** whenever you want a quick "
         "reminder of what a control does.\n\n"
         "---\n\n"
+        "### Ingest\n"
+        "Index a folder of videos (or a single file) straight from the browser.\n\n"
+        "- **Videos directory**: Path to a folder or a single video file on the machine "
+        "running the app (defaults to `./videos`).\n"
+        "- **Include / Exclude globs**: Comma-separated filename patterns (for example "
+        "`*.mp4,*.mov`). Matching is case-insensitive, so `CLIP.MOV` still matches `*.mov`.\n"
+        "- **Discover**: Previews matching files and sizes without probing or modifying the "
+        "database.\n"
+        "- **Segmentation**:\n"
+        "  - `segment_by` — `semantic` has a local model (such as Qwen 4) cut where the subject "
+        "or scene changes, however long that takes, and title each part. It uses "
+        "the model server at `vlm_url`, and starts `llama-server` if none is running and a "
+        "Qwen 4 model is on this machine. `fixed` cuts at equal "
+        "lengths and needs no model. Only the options for the selected one are shown.\n"
+        "- **Options for `semantic`**:\n"
+        "  - `describe_pictures` — the model also looks at each shot. Slower, "
+        "but films need it.\n"
+        "  - `vlm_url` / `vlm_model` — the model server's address, and which model to ask for "
+        "(only `mlx-vlm` needs the second).\n"
+        "- **Options for `fixed`**:\n"
+        "  - `segment_seconds` — clip length.\n"
+        "  - `overlap_seconds` — how much neighboring clips overlap (must be smaller than "
+        "`segment_seconds`).\n"
+        "  - `merge_short_tail` / `min_tail_seconds` — folds a short trailing clip into the "
+        "previous clip when the tail is shorter than `min_tail_seconds`.\n"
+        "  - `sentence_snap_tolerance_s` — shifts window edges to nearby sentence endings "
+        "within this many seconds (`0` disables snapping).\n"
+        "- **Frame sampling**: `frames_per_segment` sets how many frames of each clip are "
+        "stored and visually indexed. `1` takes a single frame at `position` (`0.0` start to "
+        "`1.0` end); higher values spread them evenly, so visual search also finds things "
+        "shown only briefly. `jpeg_quality` and `max_long_edge` control their size.\n"
+        "- **`--force`**: Videos already in the store are skipped unless the segmentation type, "
+        "`frames_per_segment` or (for `fixed`) the length or overlap changed. Tick this to "
+        "redo them anyway, such as after replacing a file or changing any other option (it "
+        "also overrides the embedding-model mismatch guard).\n"
+        "- **Run ingest / Cancel**: Processes videos one at a time, streaming progress and "
+        "per-stage logs as each step starts and finishes. Whisper loads lazily on the first "
+        "ingest (the search embedders load at app start), and search indexes are ensured "
+        "automatically afterward. **Cancel** stops cleanly mid-run before writing the "
+        "in-flight video while keeping already-finished videos indexed.\n\n"
+        "---\n\n"
         "### Search\n"
         "Find matching clips by what was said, what is on screen, or both.\n\n"
         "- **Query**: Type a spoken phrase (for `text` or `multi`) or describe a visual scene "
@@ -514,41 +555,6 @@ def guide_markdown() -> str:
         "the video says about it.\n"
         "- `semantic` ingests make the map automatically. **Build mind map** makes or remakes it "
         "using the model server set in the **Ingest** tab.\n\n"
-        "---\n\n"
-        "### Ingest\n"
-        "Index a folder of videos (or a single file) straight from the browser.\n\n"
-        "- **Videos directory**: Path to a folder or a single video file on the machine "
-        "running the app (defaults to `./videos`).\n"
-        "- **Include / Exclude globs**: Comma-separated filename patterns (for example "
-        "`*.mp4,*.mov`). Matching is case-insensitive, so `CLIP.MOV` still matches `*.mov`.\n"
-        "- **Discover**: Previews matching files and sizes without probing or modifying the "
-        "database.\n"
-        "- **Segmentation**:\n"
-        "  - `segment_by` — `semantic` has a local model (such as Qwen 4) cut where the subject "
-        "or scene changes, however long that takes, and title each part. It uses "
-        "the model server at `vlm_url`, and starts `llama-server` if none is running and a "
-        "Qwen 4 model is on this machine. `fixed` cuts at equal "
-        "lengths and needs no model; all the options below apply only to `fixed`.\n"
-        "  - `describe_pictures` — for `semantic`: the model also looks at each shot. Slower, "
-        "but films need it.\n"
-        "  - `segment_seconds` — clip length.\n"
-        "  - `overlap_seconds` — how much neighboring clips overlap (must be smaller than "
-        "`segment_seconds`).\n"
-        "  - `merge_short_tail` / `min_tail_seconds` — folds a short trailing clip into the "
-        "previous clip when the tail is shorter than `min_tail_seconds`.\n"
-        "  - `sentence_snap_tolerance_s` — shifts window edges to nearby sentence endings "
-        "within this many seconds (`0` disables snapping).\n"
-        "- **Frame sampling**: `frames_per_segment` sets how many frames of each clip are "
-        "stored and visually indexed. `1` takes a single frame at `position` (`0.0` start to "
-        "`1.0` end); higher values spread them evenly, so visual search also finds things "
-        "shown only briefly. `jpeg_quality` and `max_long_edge` control their size.\n"
-        "- **`--force`**: Re-indexes videos even if they are already in the store with the "
-        "same segmentation settings (and overrides the embedding-model mismatch guard).\n"
-        "- **Run ingest / Cancel**: Processes videos one at a time, streaming progress and "
-        "per-stage logs as each step starts and finishes. Whisper loads lazily on the first "
-        "ingest (the search embedders load at app start), and search indexes are ensured "
-        "automatically afterward. **Cancel** stops cleanly mid-run before writing the "
-        "in-flight video while keeping already-finished videos indexed.\n\n"
         "---\n\n"
         "### Database\n"
         "Inspect what is stored and run maintenance actions. This tab refreshes automatically "
@@ -1118,6 +1124,10 @@ def build_app(ctx: AppContext) -> Any:
         rows = discover_for_table(Path(root_str), include=inc, exclude=exc)
         return _table_rows(rows, DISCOVER_COLUMNS)
 
+    def _on_segment_by(segment_by: SegmentStrategy) -> tuple[Any, Any]:
+        """Show only the options that the chosen way of segmenting uses."""
+        return gr.update(visible=segment_by == "semantic"), gr.update(visible=segment_by == "fixed")
+
     def _on_ingest(
         root: str,
         include: str,
@@ -1196,6 +1206,144 @@ def build_app(ctx: AppContext) -> Any:
         )
 
         with gr.Tabs():
+            # =========================== INGEST ===========================
+            with gr.Tab("Ingest"):
+                gr.Markdown(
+                    "Walk a directory, run the full pipeline (transcribe → segment → "
+                    "embed → write to LanceDB). Cancel stops cleanly mid-run before writing "
+                    "the in-flight video while keeping already-finished videos indexed."
+                )
+                ingest_root = gr.Textbox(
+                    label="Videos directory",
+                    value="./videos",
+                    placeholder="./videos",
+                    lines=1,
+                )
+                with gr.Row():
+                    include_in = gr.Textbox(
+                        label="Include globs",
+                        value=",".join(DEFAULT_INCLUDE),
+                    )
+                    exclude_in = gr.Textbox(
+                        label="Exclude globs",
+                        value="",
+                    )
+                discover_btn = gr.Button("Discover")
+                discover_table = gr.Dataframe(
+                    headers=DISCOVER_COLUMNS,
+                    label="Discovered files (preview)",
+                    interactive=False,
+                    wrap=True,
+                )
+
+                with gr.Accordion("Segmentation", open=True):
+                    segment_by_in = gr.Radio(
+                        ["semantic", "fixed"],
+                        value="semantic",
+                        label="segment_by",
+                        info="semantic = a local model cuts where the subject or scene changes · "
+                        "fixed = equal lengths",
+                    )
+                    with gr.Column(visible=True) as semantic_options, gr.Row():
+                        describe_pictures_in = gr.Checkbox(value=True, label="describe_pictures")
+                        vlm_url_in = gr.Textbox(value=DEFAULT_VLM_URL, label="vlm_url")
+                        vlm_model_in = gr.Textbox(
+                            value=DEFAULT_VLM_MODEL, label="vlm_model (mlx-vlm only)"
+                        )
+                    with gr.Column(visible=False) as fixed_options:
+                        with gr.Row():
+                            segment_seconds_in = gr.Slider(
+                                1.0, 120.0, value=30.0, step=1.0, label="segment_seconds"
+                            )
+                            overlap_seconds_in = gr.Slider(
+                                0.0, 30.0, value=0.0, step=0.5, label="overlap_seconds"
+                            )
+                        with gr.Row():
+                            merge_short_tail_in = gr.Checkbox(value=True, label="merge_short_tail")
+                            min_tail_seconds_in = gr.Slider(
+                                0.0, 30.0, value=5.0, step=0.5, label="min_tail_seconds"
+                            )
+                            sentence_snap_in = gr.Slider(
+                                0.0,
+                                5.0,
+                                value=0.0,
+                                step=0.1,
+                                label="sentence_snap_tolerance_s",
+                            )
+                    segment_by_in.change(
+                        fn=_on_segment_by,
+                        inputs=[segment_by_in],
+                        outputs=[semantic_options, fixed_options],
+                        show_progress="hidden",
+                    )
+
+                with gr.Accordion("Frame sampling", open=False), gr.Row():
+                    frame_position_in = gr.Slider(0.0, 1.0, value=0.5, step=0.05, label="position")
+                    frames_per_segment_in = gr.Slider(
+                        1, MAX_FRAMES_PER_SEGMENT, value=1, step=1, label="frames_per_segment"
+                    )
+                    jpeg_quality_in = gr.Slider(1, 100, value=85, step=1, label="jpeg_quality")
+                    max_edge_in = gr.Slider(64, 1024, value=512, step=32, label="max_long_edge")
+
+                force_in = gr.Checkbox(value=False, label="--force (re-ingest if already indexed)")
+
+                with gr.Row():
+                    run_btn = gr.Button("Run ingest", variant="primary")
+                    cancel_btn = gr.Button("Cancel", variant="stop")
+
+                progress_out = gr.Slider(
+                    0.0,
+                    1.0,
+                    value=0.0,
+                    step=0.001,
+                    label="Progress",
+                    interactive=False,
+                )
+                log_out = gr.Textbox(
+                    label="Log",
+                    lines=18,
+                    max_lines=30,
+                    interactive=False,
+                    autoscroll=True,
+                )
+
+                discover_btn.click(
+                    fn=_on_discover,
+                    inputs=[ingest_root, include_in, exclude_in],
+                    outputs=[discover_table],
+                )
+
+                run_btn.click(
+                    fn=_on_ingest,
+                    inputs=[
+                        ingest_root,
+                        include_in,
+                        exclude_in,
+                        segment_by_in,
+                        describe_pictures_in,
+                        vlm_url_in,
+                        vlm_model_in,
+                        segment_seconds_in,
+                        overlap_seconds_in,
+                        merge_short_tail_in,
+                        min_tail_seconds_in,
+                        sentence_snap_in,
+                        frame_position_in,
+                        frames_per_segment_in,
+                        jpeg_quality_in,
+                        max_edge_in,
+                        force_in,
+                    ],
+                    outputs=[progress_out, log_out],
+                )
+                cancel_btn.click(
+                    fn=_on_cancel,
+                    inputs=None,
+                    outputs=None,
+                    concurrency_limit=None,
+                    show_progress="hidden",
+                )
+
             # =========================== SEARCH ===========================
             with gr.Tab("Search"):
                 if n_videos == 0:
@@ -1307,140 +1455,6 @@ def build_app(ctx: AppContext) -> Any:
                 )
                 map_video.input(fn=_show_map, inputs=[map_video], outputs=map_outputs)
                 map_html.click(fn=_on_map_pick, inputs=[map_video], outputs=[map_clip, map_details])
-
-            # =========================== INGEST ===========================
-            with gr.Tab("Ingest"):
-                gr.Markdown(
-                    "Walk a directory, run the full pipeline (transcribe → segment → "
-                    "embed → write to LanceDB). Cancel stops cleanly mid-run before writing "
-                    "the in-flight video while keeping already-finished videos indexed."
-                )
-                ingest_root = gr.Textbox(
-                    label="Videos directory",
-                    value="./videos",
-                    placeholder="./videos",
-                    lines=1,
-                )
-                with gr.Row():
-                    include_in = gr.Textbox(
-                        label="Include globs",
-                        value=",".join(DEFAULT_INCLUDE),
-                    )
-                    exclude_in = gr.Textbox(
-                        label="Exclude globs",
-                        value="",
-                    )
-                discover_btn = gr.Button("Discover")
-                discover_table = gr.Dataframe(
-                    headers=DISCOVER_COLUMNS,
-                    label="Discovered files (preview)",
-                    interactive=False,
-                    wrap=True,
-                )
-
-                with gr.Accordion("Segmentation", open=True):
-                    segment_by_in = gr.Radio(
-                        ["semantic", "fixed"],
-                        value="semantic",
-                        label="segment_by",
-                        info="semantic = a local model cuts where the subject or scene changes · "
-                        "fixed = equal lengths",
-                    )
-                    with gr.Row():
-                        describe_pictures_in = gr.Checkbox(
-                            value=True, label="describe_pictures (semantic)"
-                        )
-                        vlm_url_in = gr.Textbox(value=DEFAULT_VLM_URL, label="vlm_url (semantic)")
-                        vlm_model_in = gr.Textbox(
-                            value=DEFAULT_VLM_MODEL, label="vlm_model (mlx-vlm only)"
-                        )
-                    gr.Markdown("The options below apply only to `fixed`.")
-                    with gr.Row():
-                        segment_seconds_in = gr.Slider(
-                            1.0, 120.0, value=30.0, step=1.0, label="segment_seconds"
-                        )
-                        overlap_seconds_in = gr.Slider(
-                            0.0, 30.0, value=0.0, step=0.5, label="overlap_seconds"
-                        )
-                    with gr.Row():
-                        merge_short_tail_in = gr.Checkbox(value=True, label="merge_short_tail")
-                        min_tail_seconds_in = gr.Slider(
-                            0.0, 30.0, value=5.0, step=0.5, label="min_tail_seconds"
-                        )
-                        sentence_snap_in = gr.Slider(
-                            0.0,
-                            5.0,
-                            value=0.0,
-                            step=0.1,
-                            label="sentence_snap_tolerance_s",
-                        )
-
-                with gr.Accordion("Frame sampling", open=False), gr.Row():
-                    frame_position_in = gr.Slider(0.0, 1.0, value=0.5, step=0.05, label="position")
-                    frames_per_segment_in = gr.Slider(
-                        1, MAX_FRAMES_PER_SEGMENT, value=1, step=1, label="frames_per_segment"
-                    )
-                    jpeg_quality_in = gr.Slider(1, 100, value=85, step=1, label="jpeg_quality")
-                    max_edge_in = gr.Slider(64, 1024, value=512, step=32, label="max_long_edge")
-
-                force_in = gr.Checkbox(value=False, label="--force (re-ingest if already indexed)")
-
-                with gr.Row():
-                    run_btn = gr.Button("Run ingest", variant="primary")
-                    cancel_btn = gr.Button("Cancel", variant="stop")
-
-                progress_out = gr.Slider(
-                    0.0,
-                    1.0,
-                    value=0.0,
-                    step=0.001,
-                    label="Progress",
-                    interactive=False,
-                )
-                log_out = gr.Textbox(
-                    label="Log",
-                    lines=18,
-                    max_lines=30,
-                    interactive=False,
-                    autoscroll=True,
-                )
-
-                discover_btn.click(
-                    fn=_on_discover,
-                    inputs=[ingest_root, include_in, exclude_in],
-                    outputs=[discover_table],
-                )
-
-                run_btn.click(
-                    fn=_on_ingest,
-                    inputs=[
-                        ingest_root,
-                        include_in,
-                        exclude_in,
-                        segment_by_in,
-                        describe_pictures_in,
-                        vlm_url_in,
-                        vlm_model_in,
-                        segment_seconds_in,
-                        overlap_seconds_in,
-                        merge_short_tail_in,
-                        min_tail_seconds_in,
-                        sentence_snap_in,
-                        frame_position_in,
-                        frames_per_segment_in,
-                        jpeg_quality_in,
-                        max_edge_in,
-                        force_in,
-                    ],
-                    outputs=[progress_out, log_out],
-                )
-                cancel_btn.click(
-                    fn=_on_cancel,
-                    inputs=None,
-                    outputs=None,
-                    concurrency_limit=None,
-                    show_progress="hidden",
-                )
 
             # ========================== DATABASE ==========================
             with gr.Tab("Database") as database_tab:

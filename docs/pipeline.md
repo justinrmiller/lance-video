@@ -70,6 +70,10 @@ current config (`math.isclose(..., rel_tol=1e-5, abs_tol=1e-5)` to absorb
 If any of those differ, the video is processed again and its old rows replaced.
 `--force` bypasses the skip entirely.
 
+Nothing else is compared: replacing a file under the same path, or changing the
+Whisper model, `describe_pictures`, tail merging, sentence snapping or the other frame options needs
+`--force`.
+
 ## Segmentation
 
 ### Semantic (default)
@@ -98,8 +102,9 @@ Segments can be long, so two later stages adapt: `frame` adds a frame for each s
 within the segment (12 frames at most), and `embed_text` embeds long text, led by
 the title and summary, in pieces and averages them.
 
-The model runs in a server you start (see [contextual-analysis.md](contextual-analysis.md)).
-`probe` checks that it is up, so a missing server fails before any slow work.
+The model runs in a local server, started on demand (see
+[contextual-analysis.md](contextual-analysis.md)). `probe` makes sure it is up, so a
+missing model fails before any slow work.
 
 ### Fixed
 

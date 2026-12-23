@@ -51,6 +51,11 @@ def test_moment_starts_on_the_shot_change_inside_a_pause() -> None:
     assert moments[1] == Moment(2.2, "Now for two.", True, "a car")
 
 
+def test_shot_change_just_before_speech_keeps_the_words() -> None:
+    moments = find_moments(11.0, _say("Now for two.", 9.0), [ShotChange(8.9, 0.4)], ["door", "car"])
+    assert moments == [Moment(0.0, "", True, "door"), Moment(8.9, "Now for two.", True, "car")]
+
+
 def test_shot_change_mid_sentence_is_noted_but_not_a_cut() -> None:
     words = _say("This is one long sentence.", 0.0)
     [moment] = find_moments(2.5, words, [ShotChange(1.2, 0.4)], ["a door", "a car"])

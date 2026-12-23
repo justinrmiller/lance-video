@@ -142,6 +142,8 @@ def find_moments(
             for change in changes:
                 starts.setdefault(change.t_s, "")
             speech_from = quiet_to - _ROOM_SECONDS
+            if changes and changes[-1].t_s > speech_from:
+                speech_from = changes[-1].t_s  # the words belong to the new picture
         elif changes:
             speech_from = max(changes, key=lambda s: s.score).t_s
         else:

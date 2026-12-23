@@ -17,7 +17,7 @@ Deep-dive docs live in [`docs/`](docs/README.md): `architecture.md`,
 
 ```bash
 uv sync --all-groups                 # install runtime + dev deps
-uv run pytest                        # tests (447 passed, 6 skipped)
+uv run pytest                        # tests (449 passed, 6 skipped)
 uv run ruff check src tests          # lint
 uv run ruff format --check src tests scripts
 uv run ty check                      # static types (Astral's `ty`, not mypy)
@@ -117,7 +117,7 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
   doesn't pay the gradio import unless you launch the UI.
 - The Search tab renders results as a **`gr.Dataframe` table** (not a gallery)
   below the video player; `run_search` returns `(table_rows, raw_hits)` and a
-  row click plays that segment's clip. The UI has five tabs: Search, Mind map, Ingest,
+  row click plays that segment's clip. The UI has five tabs: Ingest, Search, Mind map,
   Database (auto-refreshes on tab select), and Guide (`guide_markdown()`).
 
 ## Housekeeping

@@ -3,8 +3,8 @@
 ## CLI
 
 The entry point is `lance-video` (Typer app in `cli.py`); run any command with
-`uv run lance-video <command>`. Five commands: `ingest`, `search`, `info`,
-`reindex`, `ui`.
+`uv run lance-video <command>`. Six commands: `ingest`, `search`, `info`,
+`reindex`, `mindmap`, `ui`.
 
 ### `ingest`
 
@@ -117,6 +117,16 @@ The pure functions `run_search(ctx, query, mode, image, limit, sql_filter,
 visual_weight)` and `play_clip(ctx, raw_hits, selected_index)` are plain Python
 and unit-tested without Gradio (`tests/test_ui_app.py`).
 
+### Ingest tab
+Runs the full pipeline from the browser. Point at a directory (or single file;
+defaults to `./videos`), set case-insensitive include / exclude globs, **Discover**
+to preview matches, tune the segmentation options (only those for the selected
+`segment_by` are shown) and frame sliders, then **Run ingest** — a streaming generator yields
+`IngestProgress` updates as each stage starts and finishes. **Cancel** sets a
+cooperative cancellation flag so the run stops cleanly mid-run before writing
+the in-flight video while keeping already-completed videos indexed. The Whisper
+transcriber loads lazily on first run; the search embedders load at app start.
+
 ### Search tab
 - **Query** textbox, **Mode** radio (`text` / `visual` / `multi`), **Limit** and
   **Visual weight** sliders, an optional **Query image** upload, and an optional
@@ -139,16 +149,6 @@ the model server set in the Ingest tab.
 each is used exactly once. `mindmap.render_mind_map` draws the SVG, and `MIND_MAP_JS`
 reports clicks through `gr.HTML`.
 
-### Ingest tab
-Runs the full pipeline from the browser. Point at a directory (or single file;
-defaults to `./videos`), set case-insensitive include / exclude globs, **Discover**
-to preview matches, tune the segmentation sliders (including `min_tail_seconds`)
-and frame sliders, then **Run ingest** — a streaming generator yields
-`IngestProgress` updates as each stage starts and finishes. **Cancel** sets a
-cooperative cancellation flag so the run stops cleanly mid-run before writing
-the in-flight video while keeping already-completed videos indexed. The Whisper
-transcriber loads lazily on first run; the search embedders load at app start.
-
 ### Database tab
 Auto-refreshes when you switch to it. Shows stats markdown (counts, embedding
 models, indexes); a videos dataframe (click a row to load that video's segments
@@ -158,7 +158,7 @@ a gallery frame or a segment row to fill both from the stored blobs); a **Rebuil
 deletes the selected video and its segments behind an "I understand" checkbox.
 
 ### Guide tab
-An in-app reference explaining how the **Search**, **Mind map**, **Ingest**,
+An in-app reference explaining how the **Ingest**, **Search**, **Mind map**,
 **Database**, and **Guide** tabs work and what each control does.
 
 > Note: the model identifiers used by the UI Ingest tab come from `ctx` (resolved

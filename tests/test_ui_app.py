@@ -343,6 +343,26 @@ def _select(index: Any, row_value: list[Any] | None = None) -> gr.SelectData:
     return gr.SelectData(None, {"index": index, "value": None, "row_value": row_value})
 
 
+def test_only_the_selected_segmentation_options_show(ctx: AppContext) -> None:
+    demo = build_app(ctx)
+    labels = {b.label: b for b in demo.blocks.values() if getattr(b, "label", None)}
+    semantic, fixed = labels["describe_pictures"], labels["segment_seconds"]
+
+    def shown(block: Any) -> bool:
+        while block is not None:
+            if block.visible is False:
+                return False
+            block = block.parent
+        return True
+
+    assert labels["segment_by"].value == "semantic"
+    assert shown(semantic) and not shown(fixed)
+
+    on_change = _handler(demo, "_on_segment_by")
+    assert [u["visible"] for u in on_change("fixed")] == [False, True]
+    assert [u["visible"] for u in on_change("semantic")] == [True, False]
+
+
 def test_database_drilldown_handlers(ctx: AppContext) -> None:
     demo = build_app(ctx)
     vid = list_videos(ctx.tables)[0].video_id
@@ -921,7 +941,7 @@ def test_guide_markdown_and_tab_present(ctx: AppContext) -> None:
     tab_labels = [
         getattr(block, "label", None) for block in demo.blocks.values() if isinstance(block, gr.Tab)
     ]
-    assert tab_labels == ["Search", "Mind map", "Ingest", "Database", "Guide"]
+    assert tab_labels == ["Ingest", "Search", "Mind map", "Database", "Guide"]
 
     ingest_inputs = [
         block
