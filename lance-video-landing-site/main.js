@@ -7,7 +7,7 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 /* ----------------------------------------------------------- CLI colours */
 
-const CLI_TOKEN = /(#[^\n]*)|("(?:[^"\\]|\\.)*"?|'[^']*'?)|(--?[A-Za-z0-9-]+)|(\b(?:uv|run|lance-video|git|cd|python)\b)|(\b(?:ingest|search|info|reindex|ui|sync|clone)\b)/g;
+const CLI_TOKEN = /(#[^\n]*)|("(?:[^"\\]|\\.)*"?|'[^']*'?)|(--?[A-Za-z0-9-]+)|(\b(?:uv|run|lance-video|git|cd|python)\b)|(\b(?:ingest|search|mindmap|info|reindex|ui|sync|clone)\b)/g;
 
 function highlightCli(text) {
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -52,7 +52,8 @@ document.querySelectorAll("code.cli").forEach((el) => {
   if (!typed || !chip) return;
   const commands = [
     'lance-video search "tidepools at sunset" --mode multi',
-    "lance-video ingest ./videos --segment-seconds 30",
+    "lance-video ingest ./videos",
+    "lance-video mindmap",
     'lance-video search "expert systems" --mode text --limit 5',
     'lance-video search --image ./frame.jpg --mode visual --filter "start_s >= 60"',
     'lance-video search "soldering switches" --mode multi --visual-weight 0.4',
@@ -154,42 +155,42 @@ document.querySelectorAll("code.cli").forEach((el) => {
     scan: {
       head: "Step 01 · Find videos",
       title: "Find new videos and skip ones you already indexed",
-      desc: "Walks your folder for matching video files and checks their duration, size, and format. If a video is already in the database with the same clip settings, it gets skipped so re-running ingest stays fast.",
+      desc: "Walks your folder for matching video files and checks their duration, size, and format. If a video is already in the database with the same settings, it gets skipped so re-running ingest stays fast.",
       inText: "Include and exclude patterns, or --force to re-index",
       outText: "A queue of new or changed video files",
     },
     transcribe: {
       head: "Step 02 · Transcribe",
       title: "Turn speech into a timestamped transcript",
-      desc: "Listens to each video locally and records every word with its start and end time. Runs on CUDA if you have it, or CPU on Apple Silicon and laptops.",
+      desc: "Listens to each video locally and records every word with its start and end time. Runs on CUDA or Apple Silicon if you have it, or on the CPU.",
       inText: "Whisper model size (default small.en)",
       outText: "Spoken words with exact timestamps",
     },
     split: {
-      head: "Step 03 · Split clips",
-      title: "Break each video into searchable moments",
-      desc: "Cuts the timeline into fixed-length clips with optional overlap so a sentence or scene doesn't get sliced in half. You can also snap cuts to nearby sentence endings.",
-      inText: "Clip length, overlap, short-tail merge, sentence snapping",
-      outText: "Ordered time windows matched to transcript text",
+      head: "Step 03 · Split by meaning",
+      title: "Cut where the subject or scene changes",
+      desc: "A local model reads the transcript, looks at each shot, and decides where a new part begins, however long the last one was. Every part gets a title and a one-sentence summary. You can also cut at fixed lengths, which needs no model.",
+      inText: "semantic or fixed, and whether to describe the pictures",
+      outText: "Titled parts matched to transcript text",
     },
     clips: {
       head: "Step 04 · Cut media",
-      title: "Create a playable clip and thumbnail for every moment",
-      desc: "Extracts an MP4 clip and a representative still frame for each window, aligned cleanly to the start and end timestamps so playback matches the search hit.",
-      inText: "Thumbnail position, JPEG quality, max image size",
-      outText: "Playable MP4 clip and JPEG thumbnail per segment",
+      title: "Create a playable clip and frames for every part",
+      desc: "Extracts an MP4 clip and one or more still frames for each part, aligned cleanly to the start and end timestamps so playback matches the search hit.",
+      inText: "Frames per part, position, JPEG quality, max image size",
+      outText: "A playable MP4 clip and JPEG frames per part",
     },
     index: {
       head: "Step 05 · Index",
       title: "Make both speech and visuals searchable",
-      desc: "Builds search vectors for what was said and for what appears in each clip's thumbnail, so you can search by phrasing, exact words, a visual description, or a reference image.",
+      desc: "Builds search vectors for what was said and for what appears in each frame, so you can search by phrasing, exact words, a visual description, or a reference image.",
       inText: "Local text and vision models (cached after first run)",
       outText: "Semantic search vectors for text and images",
     },
     save: {
       head: "Step 06 · Save",
       title: "Store everything in LanceDB and update indexes",
-      desc: "Saves the video record, clips, transcripts, thumbnails, and vectors together in one LanceDB database, replacing old rows cleanly if you re-index a video. Search indexes rebuild once the batch finishes.",
+      desc: "Saves clips, transcripts, frames, vectors, and the video's mind map together in one LanceDB database, replacing old rows cleanly if you re-index a video. Any missing search indexes are built once the batch finishes.",
       inText: "Local folder path or s3:// bucket URL",
       outText: "A ready-to-search LanceDB store",
     },

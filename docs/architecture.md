@@ -57,7 +57,7 @@ gradient from pure/leaf modules up to the orchestration and front ends.
 
 ## Data model
 
-Four tables, defined in `schema.py` and opened/created idempotently by
+Six tables, defined in `schema.py` and opened/created idempotently by
 `store.ensure_tables`.
 
 ### `videos` — one row per ingested file
@@ -80,6 +80,15 @@ on `segments`. `segment_id` (FK), `video_id` (FK), `idx`, `start_s`, `end_s`,
 `keyframe_t_s` (this frame's time), `text`, `frames_per_segment` (the setting used,
 so changing it triggers a re-ingest), `visual_embedding` (1152), `keyframe_jpeg`
 (**Blob V2/V1**).
+
+### `timelines` — one row per ingested file
+`video_id`, `segment_strategy`, `words` (each word with start and end times),
+`shots` (each picture change with its time and score), and `topics` (a title and
+summary per segment, empty for fixed segments).
+
+### `mind_maps` — one row per video with a mind map
+`video_id`, `summary` of the whole video, and `themes` (title, summary, and the `idx`
+of each segment about it). Every segment is in exactly one theme.
 
 ### `_metadata` — free-form key/value
 Currently persists the two embedding-model identifiers the store was built with

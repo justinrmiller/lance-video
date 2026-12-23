@@ -2,21 +2,24 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import cast
 
 import typer
 
-from lance_video import discovery, pipeline, search, store
+from lance_video import discovery, mindmap, pipeline, search, store
 from lance_video.config import (
     DEFAULT_INCLUDE,
     MAX_FRAMES_PER_SEGMENT,
     Config,
     FrameSamplingConfig,
     SegmentationConfig,
+    SegmentStrategy,
 )
 from lance_video.device import resolve_device
 from lance_video.embed_text import DEFAULT_TEXT_MODEL, get_text_embedder
 from lance_video.embed_vision import DEFAULT_VISION_MODEL, get_vision_embedder
 from lance_video.transcribe import get_transcriber
+from lance_video.vlm import DEFAULT_VLM_MODEL, DEFAULT_VLM_URL, LocalVLM, VLMError
 
 app = typer.Typer(
     add_completion=False,
@@ -49,7 +52,26 @@ def _resolve_db_path(db_path: str, *, must_exist: bool = False) -> Path | str:
 @app.command()
 def ingest(
     path: Path = typer.Argument(..., exists=True, help="Directory to walk, or a single video."),
-    segment_seconds: float = typer.Option(30.0, "--segment-seconds", "-s"),
+    segment_by: str = typer.Option(
+        "semantic",
+        "--segment-by",
+        help="semantic: a local model cuts where the subject or scene changes; "
+        "fixed: cut at equal intervals.",
+    ),
+    describe_pictures: bool = typer.Option(
+        True,
+        "--describe-pictures/--no-describe-pictures",
+        help="Semantic only: have the model look at each shot. Slower, but films need it.",
+    ),
+    vlm_url: str = typer.Option(
+        DEFAULT_VLM_URL, "--vlm-url", help="llama-server or mlx_vlm.server, for semantic."
+    ),
+    vlm_model: str = typer.Option(
+        DEFAULT_VLM_MODEL, "--vlm-model", help="Model name; only mlx_vlm.server needs it."
+    ),
+    segment_seconds: float = typer.Option(
+        30.0, "--segment-seconds", "-s", help="Fixed only: segment length."
+    ),
     overlap_seconds: float = typer.Option(0.0, "--overlap-seconds", "-o"),
     merge_short_tail: bool = typer.Option(True, "--merge-short-tail/--no-merge-short-tail"),
     min_tail_seconds: float = typer.Option(
@@ -86,6 +108,8 @@ def ingest(
     try:
         cfg = Config(
             segmentation=SegmentationConfig(
+                strategy=cast(SegmentStrategy, segment_by),  # validated by the model
+                describe_pictures=describe_pictures,
                 segment_seconds=segment_seconds,
                 overlap_seconds=overlap_seconds,
                 merge_short_tail=merge_short_tail,
@@ -101,6 +125,8 @@ def ingest(
             whisper_model=whisper_model,
             text_embed_model=text_embed_model,
             vision_embed_model=vision_embed_model,
+            vlm_url=vlm_url,
+            vlm_model=vlm_model,
             device=device,
             db_path=target_db,
             include=_split_csv(include) or DEFAULT_INCLUDE,
@@ -192,6 +218,42 @@ def ingest(
         f"({time.perf_counter() - t_batch:.1f}s)"
     )
     if batch.failed:
+        raise typer.Exit(code=2)
+
+
+@app.command("mindmap")
+def mindmap_cmd(
+    name: str = typer.Argument("", help="Part of a video's path; empty for every video."),
+    rebuild: bool = typer.Option(False, "--rebuild", help="Build again even if one is stored."),
+    vlm_url: str = typer.Option(DEFAULT_VLM_URL, "--vlm-url"),
+    vlm_model: str = typer.Option(DEFAULT_VLM_MODEL, "--vlm-model"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
+) -> None:
+    """Print each video's mind map, building it with the local model if needed."""
+    target = _resolve_db_path(db_path, must_exist=True)
+    tables = store.ensure_tables(store.connect(target))
+    videos = [v for v in store.list_video_names(tables) if name.lower() in v.name.lower()]
+    if not videos:
+        typer.echo("no matching videos", err=True)
+        raise typer.Exit(code=2)
+    failed = False
+    for video in videos:
+        typer.echo(f"\n{video.name}")
+        try:
+            mind_map = mindmap.ensure_mind_map(
+                tables, LocalVLM(vlm_url, vlm_model), video.video_id, rebuild=rebuild
+            )
+        except (VLMError, ValueError) as exc:
+            typer.echo(f"  {exc}", err=True)
+            failed = True
+            continue
+        branches = mindmap.video_branches(tables, video.video_id)
+        typer.echo(f"{mind_map.summary}\n")
+        for theme in mind_map.themes:
+            typer.echo(f"{theme.title} — {theme.summary}")
+            for idx in theme.segments:
+                typer.echo(f"  {branches[idx].time}  {branches[idx].title}")
+    if failed:
         raise typer.Exit(code=2)
 
 
@@ -288,6 +350,8 @@ def search_cmd(
             snippet = snippet[:117] + "..."
         path = hit.relative_path or hit.source_path
         typer.echo(f"{rank}. [{hit.score:.3f}] {path} @ {hit.time_range()}")
+        if hit.title:
+            typer.echo(f"   {hit.title}")
         if hit.frame_t_s is not None:
             typer.echo(f"   frame: {search.format_timestamp(hit.frame_t_s)}")
         if snippet:

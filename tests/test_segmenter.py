@@ -7,30 +7,33 @@ from lance_video.segmenter import compute_segments
 
 
 def test_duration_zero_returns_empty() -> None:
-    assert compute_segments(0.0, SegmentationConfig()) == []
+    assert compute_segments(0.0, SegmentationConfig(strategy="fixed")) == []
 
 
 def test_duration_negative_returns_empty() -> None:
-    assert compute_segments(-5.0, SegmentationConfig()) == []
+    assert compute_segments(-5.0, SegmentationConfig(strategy="fixed")) == []
 
 
 def test_duration_less_than_segment() -> None:
-    cfg = SegmentationConfig(segment_seconds=30.0)
+    cfg = SegmentationConfig(strategy="fixed", segment_seconds=30.0)
     assert compute_segments(10.0, cfg) == [(0.0, 10.0)]
 
 
 def test_duration_equals_segment() -> None:
-    cfg = SegmentationConfig(segment_seconds=30.0)
+    cfg = SegmentationConfig(strategy="fixed", segment_seconds=30.0)
     assert compute_segments(30.0, cfg) == [(0.0, 30.0)]
 
 
 def test_exact_multiple_no_overlap() -> None:
-    cfg = SegmentationConfig(segment_seconds=30.0, overlap_seconds=0.0, merge_short_tail=False)
+    cfg = SegmentationConfig(
+        strategy="fixed", segment_seconds=30.0, overlap_seconds=0.0, merge_short_tail=False
+    )
     assert compute_segments(60.0, cfg) == [(0.0, 30.0), (30.0, 60.0)]
 
 
 def test_with_overlap() -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=10.0,
         merge_short_tail=False,
@@ -46,6 +49,7 @@ def test_with_overlap() -> None:
 
 def test_short_tail_merged() -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=10.0,
         overlap_seconds=0.0,
         merge_short_tail=True,
@@ -58,6 +62,7 @@ def test_short_tail_merged() -> None:
 
 def test_short_tail_kept_when_disabled() -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=10.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -69,6 +74,7 @@ def test_short_tail_kept_when_disabled() -> None:
 
 def test_short_tail_above_threshold_kept() -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=10.0,
         overlap_seconds=0.0,
         merge_short_tail=True,
@@ -81,6 +87,7 @@ def test_short_tail_above_threshold_kept() -> None:
 
 def test_single_segment_no_merge_attempt() -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         merge_short_tail=True,
         min_tail_seconds=5.0,
@@ -104,7 +111,7 @@ def test_no_zero_or_negative_segments_ever(
     duration: float, segment: float, overlap: float, merge: bool
 ) -> None:
     cfg = SegmentationConfig(
-        segment_seconds=segment, overlap_seconds=overlap, merge_short_tail=merge
+        strategy="fixed", segment_seconds=segment, overlap_seconds=overlap, merge_short_tail=merge
     )
     segs = compute_segments(duration, cfg)
     for start, end in segs:
@@ -113,6 +120,7 @@ def test_no_zero_or_negative_segments_ever(
 
 def test_sentence_snap_basic(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -128,6 +136,7 @@ def test_sentence_snap_basic(make_transcript) -> None:
 
 def test_sentence_snap_picks_closest(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -146,6 +155,7 @@ def test_sentence_snap_picks_closest(make_transcript) -> None:
 
 def test_sentence_snap_no_candidate_falls_back(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -160,6 +170,7 @@ def test_sentence_snap_no_candidate_falls_back(make_transcript) -> None:
 
 def test_sentence_snap_does_not_create_degenerate(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=10.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -175,6 +186,7 @@ def test_sentence_snap_does_not_create_degenerate(make_transcript) -> None:
 
 def test_sentence_snap_tolerance_zero_disables(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -188,6 +200,7 @@ def test_sentence_snap_tolerance_zero_disables(make_transcript) -> None:
 
 def test_sentence_snap_with_no_transcript() -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -199,6 +212,7 @@ def test_sentence_snap_with_no_transcript() -> None:
 
 def test_sentence_snap_ignores_non_sentence_words(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -213,6 +227,7 @@ def test_sentence_snap_ignores_non_sentence_words(make_transcript) -> None:
 
 def test_first_start_and_last_end_not_snapped(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=30.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -231,7 +246,9 @@ def test_first_start_and_last_end_not_snapped(make_transcript) -> None:
 
 @pytest.mark.parametrize(("duration", "segment"), [(0.9, 0.3), (30.3, 10.1)])
 def test_no_float_drift_ghost_tail(duration: float, segment: float) -> None:
-    cfg = SegmentationConfig(segment_seconds=segment, overlap_seconds=0.0, merge_short_tail=False)
+    cfg = SegmentationConfig(
+        strategy="fixed", segment_seconds=segment, overlap_seconds=0.0, merge_short_tail=False
+    )
     segs = compute_segments(duration, cfg)
     assert len(segs) == 3
     assert segs[-1][1] == duration
@@ -239,6 +256,7 @@ def test_no_float_drift_ghost_tail(duration: float, segment: float) -> None:
 
 def test_sentence_snap_ignores_out_of_range_timestamps(make_transcript) -> None:
     cfg = SegmentationConfig(
+        strategy="fixed",
         segment_seconds=10.0,
         overlap_seconds=0.0,
         merge_short_tail=False,
@@ -257,10 +275,10 @@ def test_sentence_snap_ignores_out_of_range_timestamps(make_transcript) -> None:
 
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
 def test_non_finite_duration_returns_empty(bad: float) -> None:
-    assert compute_segments(bad, SegmentationConfig()) == []
+    assert compute_segments(bad, SegmentationConfig(strategy="fixed")) == []
 
 
 @pytest.mark.parametrize("extra", [5e-5, 0.02, 0.09])
 def test_subframe_tail_folded_even_without_merging(extra: float) -> None:
-    cfg = SegmentationConfig(segment_seconds=30.0, merge_short_tail=False)
+    cfg = SegmentationConfig(strategy="fixed", segment_seconds=30.0, merge_short_tail=False)
     assert compute_segments(60.0 + extra, cfg) == [(0.0, 30.0), (30.0, 60.0 + extra)]

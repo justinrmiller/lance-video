@@ -22,7 +22,7 @@ flowchart TD
 
     E --> DB
     F --> DB
-    DB[("./lance-video.db<br/>videos · segments · frames · _metadata<br/>Blob V2/V1: clip_bytes + keyframe_jpeg<br/>local dir or s3://…")]
+    DB[("./lance-video.db<br/>videos · segments · frames · timelines · mind_maps · _metadata<br/>Blob V2/V1: clip_bytes + keyframe_jpeg<br/>local dir or s3://…")]
 
     subgraph search["uv run lance-video ui / search"]
         direction TB
@@ -41,10 +41,10 @@ flowchart TD
 
 ## Highlights
 
-- **Ingest pipeline**: Walks a folder or single file using case-insensitive globs (`.mp4`, `.mkv`, `.mov`, `.webm`). Probes stream metadata (skipping embedded `attached_pic` cover-art streams), decodes audio via `ffmpeg` aligned to video `t=0` and transcribes with `faster-whisper` (silent videos index cleanly with empty transcripts), splits into configurable overlapping windows with short-tail merging and optional sentence-boundary snapping, extracts frame-accurate browser-playable H.264 `yuv420p` / AAC clips and JPEG keyframes, and computes L2-normalized **e5-instruct** (1024-d) and batched **SigLIP 2** (1152-d) embeddings.
-- **Storage**: LanceDB store with four tables (`videos`, `segments`, `frames`, `_metadata`), out-of-line Blob V2/V1 media columns (`clip_bytes`, `keyframe_jpeg`), idempotent re-runs (`float32`-tolerant config check, segments-before-video writes so segment failures do not leave orphan skip records, and an embedding-model mismatch guard). All commands accept either a local directory or a remote URI (`s3://`, `gs://`, etc.).
+- **Ingest pipeline**: Walks a folder or single file using case-insensitive globs (`.mp4`, `.mkv`, `.mov`, `.webm`). Probes stream metadata (skipping embedded `attached_pic` cover-art streams), decodes audio via `ffmpeg` aligned to video `t=0` and transcribes with `faster-whisper` (silent videos index cleanly with empty transcripts), splits where a local model finds the subject or scene changing (or into configurable overlapping windows with short-tail merging and optional sentence-boundary snapping), extracts frame-accurate browser-playable H.264 `yuv420p` / AAC clips and JPEG keyframes, and computes L2-normalized **e5-instruct** (1024-d) and batched **SigLIP 2** (1152-d) embeddings.
+- **Storage**: LanceDB store with six tables (`videos`, `segments`, `frames`, `timelines`, `mind_maps`, `_metadata`), out-of-line Blob V2/V1 media columns (`clip_bytes`, `keyframe_jpeg`), idempotent re-runs (`float32`-tolerant config check, segments-before-video writes so segment failures do not leave orphan skip records, and an embedding-model mismatch guard). All commands accept either a local directory or a remote URI (`s3://`, `gs://`, etc.).
 - **Search**: Three modes over the same store — `text` (hybrid e5 vector + BM25 FTS via RRF), `visual` (SigLIP 2 text-to-frame or image-to-frame), and `multi` (weighted RRF blend of both) — plus LanceDB SQL `WHERE` pre-filters and percent-encoded `file://…#t=start,end` deep links.
-- **Interfaces & tooling**: Typer CLI (`ingest`, `search`, `info`, `reindex`, `ui`), Gradio 6 web UI with a calm neutral dark/light theme and four tabs (**Search**, **Ingest**, **Database**, **Guide**), `Makefile` task shortcuts, GitHub Actions CI (`ruff` + `ty` + `pytest` with a `>= 90%` branch-coverage gate), and a static landing site deployed via GitHub Pages.
+- **Interfaces & tooling**: Typer CLI (`ingest`, `search`, `mindmap`, `info`, `reindex`, `ui`), Gradio 6 web UI with a calm neutral dark/light theme and five tabs (**Ingest**, **Search**, **Mind map**, **Database**, **Guide**), `Makefile` task shortcuts, GitHub Actions CI (`ruff` + `ty` + `pytest` with a `>= 90%` branch-coverage gate), and a static landing site deployed via GitHub Pages.
 
 ## Documentation
 
@@ -60,10 +60,33 @@ Detailed reference docs live in [`docs/`](docs/README.md):
 
 ## Requirements
 
-- **Python 3.14** (Python 3.15 is not yet supported because `onnxruntime` publishes wheels through 3.14)
-- **ffmpeg + ffprobe** on `PATH` (`brew install ffmpeg` on macOS)
-- **[uv](https://docs.astral.sh/uv/)** for environment management
-- Optional: GPU — auto-detects CUDA or Apple Silicon MPS for PyTorch embeddings; Whisper uses CUDA, Apple MPS (float16, over 2x faster than CPU), or CPU, falling back to CPU if MPS fails to load
+| What | Needed for | Install |
+|---|---|---|
+| **[uv](https://docs.astral.sh/uv/)** | Python and all Python packages | `brew install uv`, or see [its install guide](https://docs.astral.sh/uv/getting-started/installation/) |
+| **Python 3.14** | everything (3.15 is not supported yet, because `onnxruntime` publishes wheels through 3.14) | `uv sync` fetches it if you don't have it |
+| **ffmpeg + ffprobe** on `PATH` | reading videos, cutting clips and frames | `brew install ffmpeg` (macOS) or `sudo apt install ffmpeg` (Debian/Ubuntu) |
+| **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (`llama-server` on `PATH`) | `semantic` cuts (the default) and mind maps | `brew install llama.cpp`, or a [release build](https://github.com/ggml-org/llama.cpp/releases) |
+| **A Qwen 4 model** in GGUF format | the same | [see below](#local-model) |
+
+The last two are optional: without them, ingest with `--segment-by fixed`. Search never needs them.
+
+A GPU is optional too. CUDA and Apple Silicon (MPS) are detected automatically for the embeddings and Whisper, with the CPU as the fallback.
+
+### Local model
+
+`lance-video` never downloads this model itself. This gets the one it was tested with, about 37 GB including the `mmproj` file that lets it see pictures:
+
+```bash
+uv run hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-Q4_K_XL/*" --include "mmproj-F16.gguf"
+```
+
+Run it after `uv sync`. The model takes about 26 GB of memory while in use; it was tested on a Mac with 48 GB.
+
+There is nothing else to set up: `lance-video` finds the files in the Hugging Face cache and starts `llama-server` when it needs it. To use a GGUF kept elsewhere, set `LV_VLM_GGUF` to its path and keep its `mmproj` file in the same folder. To use mlx-vlm or a server you run yourself, see [docs/contextual-analysis.md](docs/contextual-analysis.md).
+
+### Downloaded on first use
+
+The first ingest downloads Whisper, e5-instruct and SigLIP 2 to `~/.cache/huggingface` (about 5–6 GB). No account or API key is needed.
 
 ## Quickstart
 
@@ -71,18 +94,24 @@ Detailed reference docs live in [`docs/`](docs/README.md):
 git clone https://github.com/justinrmiller/lance-video.git
 cd lance-video
 uv sync
-uv run pytest -v     # 382 passed, 6 skipped
+uv run pytest -v     # 452 passed, 6 skipped
 ```
 
 ### Ingest
 
+By default a local model cuts each video where its subject or scene changes and titles every part. It starts by itself once llama.cpp and the [local model](#local-model) are installed:
+
 ```bash
-uv run lance-video ingest ./videos \
-    --segment-seconds 30 \
-    --db-path ./lance-video.db
+uv run lance-video ingest ./videos --db-path ./lance-video.db
 ```
 
-First run downloads Whisper + e5-instruct + SigLIP 2 weights to `~/.cache/huggingface` (~5–6 GB). Silent videos are supported and indexed with empty transcripts; filename include/exclude globs are case-insensitive. Every command accepts either a local directory or a remote URI such as `s3://my-bucket/lance-video.db` for `--db-path`.
+Without a model, cut at equal lengths instead:
+
+```bash
+uv run lance-video ingest ./videos --segment-by fixed --segment-seconds 30
+```
+
+Videos already in the store are skipped; add `--force` to process them again. Silent videos are supported and indexed with empty transcripts; filename include/exclude globs are case-insensitive. Every command accepts either a local directory or a remote URI such as `s3://my-bucket/lance-video.db` for `--db-path`.
 
 ### Search from the CLI
 
@@ -93,6 +122,7 @@ uv run lance-video search --image ./query.jpg --mode visual
 # For better visual recall, index several frames per segment at ingest time:
 uv run lance-video ingest ./videos --frames-per-segment 4
 uv run lance-video search "computer chronicles"     --mode multi  --visual-weight 0.4
+uv run lance-video mindmap      # outline of each video: summary, themes, parts
 uv run lance-video info
 uv run lance-video reindex
 ```
@@ -104,30 +134,36 @@ uv run lance-video ui --db-path ./lance-video.db
 # open http://127.0.0.1:7860
 ```
 
-The UI is a Gradio 6 Blocks app styled with a restrained neutral dark/light theme (`build_theme()`) and four tabs:
+The UI is a Gradio 6 Blocks app styled with a restrained neutral dark/light theme (`build_theme()`) and five tabs:
+
+**Ingest** — run the full pipeline from the browser.
+- Point at a videos directory (or single file; defaults to `./videos`), set case-insensitive include / exclude globs, hit **Discover** to preview the file list.
+- All `SegmentationConfig` (including `min_tail_seconds`) and `FrameSamplingConfig` knobs from the CLI, plus `--force`, are exposed as sliders / checkboxes. Only the options for the selected segmentation type are shown.
+- **Run ingest** kicks off a streaming generator that updates a live progress bar and growing log as each stage starts and finishes. **Cancel** stops cleanly mid-run before writing the in-flight video while keeping already-finished videos indexed.
+- The Whisper transcriber loads lazily on first run; the search embedders load at app start.
 
 **Search**
 - **Free-form text query** — no menu, no pre-computed vectors. Each query is encoded server-side on click.
 - **Mode switcher** — `text` (e5 + FTS hybrid), `visual` (SigLIP 2 cross-modal), `multi` (RRF blend of both).
 - **Image upload** — drop in any image; SigLIP 2 encodes it and searches against every sampled frame.
 - **SQL filter** — pass a `WHERE` expression like `start_s >= 60` straight to LanceDB.
-- **Results table** — a `gr.Dataframe` of hits (`# · score · path · time · text`), rendered below the video player.
+- **Results table** — a `gr.Dataframe` of hits (`# · score · title · time · text · video`), rendered below the video player.
 - **Inline clip playback** — click a row; the segment's `clip_bytes` blob column is read out, written to a tempfile, and fed to the `<video>` player with autoplay.
 
-**Ingest** — run the full pipeline from the browser.
-- Point at a videos directory (or single file; defaults to `./videos`), set case-insensitive include / exclude globs, hit **Discover** to preview the file list.
-- All `SegmentationConfig` (including `min_tail_seconds`) and `FrameSamplingConfig` knobs from the CLI, plus `--force`, are exposed as sliders / checkboxes.
-- **Run ingest** kicks off a streaming generator that updates a live progress bar and growing log as each stage starts and finishes. **Cancel** stops cleanly mid-run before writing the in-flight video while keeping already-finished videos indexed.
-- The Whisper transcriber loads lazily on first run; the search embedders load at app start.
+**Mind map** — see what a whole video is about.
+- A summary, then a map with the video in the middle, its main themes around it, and the parts about each theme outside them.
+- Click a part to play its clip and read its summary, or a theme to read what the video says about it.
+- Made automatically by `semantic` ingests; also `lance-video mindmap` in the terminal.
 
 **Database** — administer the LanceDB store (auto-refreshes when you switch to the tab).
-- Top: stats Markdown (row counts, persisted embedding model identifiers, every index on the segments table), updated automatically after rebuilds and deletes.
-- Middle: videos dataframe; click a row to load that video's keyframe gallery and segments dataframe below it.
+- Top: stats Markdown (row counts, persisted embedding model identifiers, the local model on this machine, every index on the segments table), updated automatically after rebuilds and deletes.
+- **Schema** (collapsed accordion): every table, its columns and what they hold.
+- Middle: videos dataframe; click a row to load its segments, in order with titles and summaries, and its keyframe gallery.
 - Clip viewer: click a keyframe or a segment row to play its stored clip next to the full keyframe.
 - Danger zone (collapsed accordion): delete the selected video + its segments, gated by an "I understand…" checkbox (clears selection and resets the checkbox afterward).
 - **Rebuild indexes** button = `lance-video reindex` (drops + creates FTS + IVF on both embedding columns).
 
-**Guide** — built-in reference explaining how the **Search**, **Ingest**, **Database**, and **Guide** tabs work and what each control does.
+**Guide** — built-in reference explaining how the **Ingest**, **Search**, **Mind map**, **Database**, and **Guide** tabs work and what each control does.
 
 ## Repository layout
 
@@ -142,7 +178,7 @@ lance-video/
 ├── pyproject.toml
 ├── uv.lock
 ├── docs/                          # architecture, pipeline, search, cli-and-ui, development
-│   └── screenshots/               # dark/light Gradio captures (Search, Ingest, Database)
+│   └── screenshots/               # dark/light Gradio captures (Ingest, Search, Mind map, Database)
 ├── lance-video-landing-site/      # static landing site + make_assets.py
 ├── scripts/
 │   ├── demo.sh                    # one-shot ingest + search demo (CLI only)
@@ -166,7 +202,7 @@ lance-video/
 │   ├── store.py                   # LanceDB connect / URI helpers / upsert / blob reads
 │   ├── transcribe.py              # ffmpeg audio decode + faster-whisper + map_text_to_window
 │   └── ui_app.py                  # Gradio 6 Blocks app, neutral theme, Guide tab, pure helpers
-└── tests/                         # 382 tests (+ 6 opt-in integration tests)
+└── tests/                         # 452 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -186,7 +222,7 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                                                              # 382 passed, 6 skipped
+uv run pytest -v                                                              # 452 passed, 6 skipped
 uv run ruff check src tests scripts lance-video-landing-site/make_assets.py   # lint
 uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py  # formatting gate
 uv run ty check                                                               # static type check (Astral's `ty`)

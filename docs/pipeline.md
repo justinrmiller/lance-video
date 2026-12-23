@@ -46,7 +46,7 @@ in a stage is caught per-video by `process_video` and reported as a failed
 |---|---|---|---|
 | 1 | `ProbeStage` | `ffprobe` the file; run the idempotency check. | `ctx.meta`, maybe `ctx.skipped` |
 | 2 | `TranscribeStage` | Decode to 16 kHz mono (falling back to the louder channel wherever a stereo mix would cancel out), then faster-whisper with word timestamps. | `ctx.transcript` |
-| 3 | `SegmentStage` | `compute_segments` → windows; map transcript text into each window; pick each frame time (`frames_per_segment`). | `ctx.segments` |
+| 3 | `SegmentStage` | `semantic_parts` (default) or `compute_segments` → windows; map transcript text into each window; pick each frame time (`frames_per_segment`). | `ctx.segments` |
 | 4 | `ClipStage` | Extract a **precise** MP4 clip per segment. | `s.clip_bytes` |
 | 5 | `FrameStage` | Extract the keyframe JPEG + PIL image per segment, plus any extra frames. | `s.keyframe_jpeg`, `s.frame_image` |
 | 6 | `EmbedTextStage` | e5 `encode_passages` over segment texts. | `s.text_embedding` |
@@ -66,11 +66,47 @@ an entry that would cause future ingests to skip the file.
 row. If one exists **and** its `segment_seconds` / `overlap_seconds` match the
 current config (`math.isclose(..., rel_tol=1e-5, abs_tol=1e-5)` to absorb
 `float32` round-trip error) **and** it was sampled with the same
-`frames_per_segment`, the video is marked `skipped` and downstream stages no-op.
+`frames_per_segment` and `segment_by` strategy, the video is marked `skipped` and downstream stages no-op.
 If any of those differ, the video is processed again and its old rows replaced.
 `--force` bypasses the skip entirely.
 
+Nothing else is compared: replacing a file under the same path, or changing the
+Whisper model, `describe_pictures`, tail merging, sentence snapping or the other frame options needs
+`--force`.
+
 ## Segmentation
+
+### Semantic (default)
+
+Cuts fall where the meaning changes, and length plays no role: a part can last
+fifteen seconds or ten minutes.
+
+1. `shots.detect_shot_changes` decodes the video once at 5 frames per second and
+   finds changes that stand out from their surroundings, so slides next to a
+   static camera are found and steady motion is not.
+2. With `describe_pictures`, the model describes one frame of every shot.
+3. `semantic_segmenter.find_moments` lists the video as numbered moments: each
+   sentence, and each shot where nobody speaks. Picture changes are noted.
+4. `semantic_segmenter.semantic_parts` asks the model where a new subject, question
+   or scene begins. The reply is JSON whose schema the server enforces, and it can
+   only name existing moments, so cuts never split a sentence and no timestamp can
+   be made up. Long videos take several requests; each restarts from the last part
+   of the one before, so the joins don't cause cuts.
+
+Each segment gets a title and a one-sentence summary, stored in `timelines` with
+the word timings and shot changes. Search results show the title. One more request
+groups the parts into themes for the mind map (`mind_maps`); if it fails, ingest
+carries on and the map can be built later.
+
+Segments can be long, so two later stages adapt: `frame` adds a frame for each shot
+within the segment (12 frames at most), and `embed_text` embeds long text, led by
+the title and summary, in pieces and averages them.
+
+The model runs in a local server, started on demand (see
+[contextual-analysis.md](contextual-analysis.md)). `probe` makes sure it is up, so a
+missing model fails before any slow work.
+
+### Fixed
 
 `segmenter.compute_segments(duration_s, cfg, transcript)` is pure. It produces
 overlapping `[start, end)` windows with `step = segment_seconds - overlap_seconds`,

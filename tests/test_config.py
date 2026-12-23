@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from lance_video.config import FrameSamplingConfig, SegmentationConfig
+from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
 
 
 def test_segmentation_defaults() -> None:
@@ -17,12 +17,12 @@ def test_segmentation_defaults() -> None:
 
 def test_overlap_equals_segment_rejected() -> None:
     with pytest.raises(ValidationError):
-        SegmentationConfig(segment_seconds=10.0, overlap_seconds=10.0)
+        SegmentationConfig(strategy="fixed", segment_seconds=10.0, overlap_seconds=10.0)
 
 
 def test_overlap_greater_than_segment_rejected() -> None:
     with pytest.raises(ValidationError):
-        SegmentationConfig(segment_seconds=10.0, overlap_seconds=15.0)
+        SegmentationConfig(strategy="fixed", segment_seconds=10.0, overlap_seconds=15.0)
 
 
 def test_negative_segment_rejected() -> None:
@@ -127,3 +127,15 @@ def test_config_validates_device_and_preserves_remote_uri() -> None:
     local = Config(db_path="./local.db")
     assert local.db_path == Path("./local.db")
     assert isinstance(local.db_path, Path)
+
+
+def test_fixed_only_options_do_not_restrict_semantic_segmentation() -> None:
+    cfg = SegmentationConfig(segment_seconds=5.0, overlap_seconds=5.0)
+    assert cfg.strategy == "semantic"
+    with pytest.raises(ValidationError, match="step must be > 0"):
+        SegmentationConfig(strategy="fixed", segment_seconds=5.0, overlap_seconds=5.0)
+
+
+def test_vlm_url_must_be_http() -> None:
+    with pytest.raises(ValidationError, match="must start with http"):
+        Config(vlm_url="file:///etc/passwd")

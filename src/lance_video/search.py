@@ -42,6 +42,9 @@ class SearchHit:
     end_s: float
     text: str
     score: float
+    # What the segment is about; empty for fixed-length segments.
+    title: str = ""
+    summary: str = ""
     components: dict[str, float] = field(default_factory=dict)
     # Timestamp of the frame that matched, for hits found by visual similarity.
     frame_t_s: float | None = None
@@ -52,7 +55,7 @@ class SearchHit:
         return f"file://{encoded}#t={self.start_s:.1f},{self.end_s:.1f}"
 
     def time_range(self) -> str:
-        return f"{format_timestamp(self.start_s)}–{format_timestamp(self.end_s)}"
+        return format_time_range(self.start_s, self.end_s)
 
 
 def format_timestamp(seconds: float) -> str:
@@ -61,6 +64,10 @@ def format_timestamp(seconds: float) -> str:
     h, rem = divmod(total, 3600)
     m, sec = divmod(rem, 60)
     return f"{h:02d}:{m:02d}:{sec:02d}"
+
+
+def format_time_range(start_s: float, end_s: float) -> str:
+    return f"{format_timestamp(start_s)}–{format_timestamp(end_s)}"
 
 
 # -- low-level helpers --------------------------------------------------------
@@ -163,10 +170,15 @@ def _fetch_video_index(
 ) -> dict[str, dict[str, Any]]:
     """Resolve the `videos` rows referenced by `rows`, keyed by video_id.
 
+    Each gets a `topics` list with what its segments are about, if known.
+
     Only the videos actually referenced by the current result set are read,
     rather than scanning the entire `videos` table on every query.
     """
-    return store.get_videos_by_ids(tables, (r["video_id"] for r in rows))
+    ids = {r["video_id"] for r in rows}
+    topics = store.get_topics(tables, ids)
+    videos = store.get_videos_by_ids(tables, ids)
+    return {vid: {**row, "topics": topics.get(vid, [])} for vid, row in videos.items()}
 
 
 def _hit_from_row(
@@ -178,15 +190,20 @@ def _hit_from_row(
     frame_t_s: float | None = None,
 ) -> SearchHit:
     video = videos.get(row["video_id"], {})
+    topics = video.get("topics", [])
+    idx = int(row["idx"])
+    topic = topics[idx] if idx < len(topics) else store.Topic("", "")
     return SearchHit(
         segment_id=row["segment_id"],
         video_id=row["video_id"],
         source_path=str(video.get("source_path", "")),
         relative_path=str(video.get("relative_path", "")),
-        idx=int(row["idx"]),
+        idx=idx,
         start_s=float(row["start_s"]),
         end_s=float(row["end_s"]),
         text=str(row.get("text") or ""),
+        title=topic.title,
+        summary=topic.summary,
         score=score,
         components=components or {},
         frame_t_s=frame_t_s,
@@ -485,6 +502,8 @@ class DBInfo:
     vision_embed_model: str | None
     segment_indexes: list[str]
     frames: int = 0  # every sampled frame, including each segment's main keyframe
+    semantic_videos: int = 0
+    mind_maps: int = 0
 
 
 def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> DBInfo:
@@ -500,6 +519,8 @@ def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> 
         vision_embed_model=vision_model,
         segment_indexes=seg_indices,
         frames=n_segments + int(tables.frames.count_rows()),
+        semantic_videos=int(tables.timelines.count_rows("segment_strategy = 'semantic'")),
+        mind_maps=int(tables.mind_maps.count_rows()),
     )
 
 

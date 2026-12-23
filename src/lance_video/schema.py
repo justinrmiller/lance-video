@@ -10,6 +10,8 @@ VISION_EMBED_DIM = 1152  # google/siglip2-so400m-patch14-384 (same dim as SigLIP
 VIDEOS_TABLE = "videos"
 SEGMENTS_TABLE = "segments"
 FRAMES_TABLE = "frames"
+TIMELINES_TABLE = "timelines"
+MIND_MAPS_TABLE = "mind_maps"
 METADATA_TABLE = "_metadata"
 
 # Blob storage opt-in: tagging a `large_binary` column with
@@ -78,6 +80,57 @@ frames_schema = pa.schema(
 )
 
 
+# One row per video: what was heard and seen when, plus how it was segmented.
+timelines_schema = pa.schema(
+    [
+        pa.field("video_id", pa.string()),
+        pa.field("segment_strategy", pa.string()),
+        pa.field(
+            "words",
+            pa.list_(
+                pa.struct(
+                    [
+                        pa.field("word", pa.string()),
+                        pa.field("start", pa.float64()),
+                        pa.field("end", pa.float64()),
+                    ]
+                )
+            ),
+        ),
+        pa.field(
+            "shots",
+            pa.list_(pa.struct([pa.field("t_s", pa.float64()), pa.field("score", pa.float64())])),
+        ),
+        # What each segment is about, in `idx` order. Empty for fixed segments.
+        pa.field(
+            "topics",
+            pa.list_(pa.struct([pa.field("title", pa.string()), pa.field("summary", pa.string())])),
+        ),
+    ]
+)
+
+
+# One row per video with a mind map: its segments grouped into themes.
+mind_maps_schema = pa.schema(
+    [
+        pa.field("video_id", pa.string()),
+        pa.field("summary", pa.string()),
+        pa.field(
+            "themes",
+            pa.list_(
+                pa.struct(
+                    [
+                        pa.field("title", pa.string()),
+                        pa.field("summary", pa.string()),
+                        pa.field("segments", pa.list_(pa.int32())),  # `idx` values
+                    ]
+                )
+            ),
+        ),
+    ]
+)
+
+
 # Small free-form key/value table used to persist things like the embedding
 # model identifiers the DB was built with. This is what `info` reads and what
 # re-ingest checks against to detect a model swap.
@@ -87,3 +140,84 @@ metadata_schema = pa.schema(
         pa.field("value", pa.string()),
     ]
 )
+
+
+# What each table and column holds, for people reading the schema in the UI.
+TABLE_NOTES = {
+    VIDEOS_TABLE: "One row per video.",
+    SEGMENTS_TABLE: "One row per segment, with its clip, main keyframe and search vectors.",
+    FRAMES_TABLE: "Frames beyond each segment's main keyframe, so visual search finds more.",
+    TIMELINES_TABLE: "One row per video: what was heard and seen when, and each segment's topic.",
+    MIND_MAPS_TABLE: "One row per video with a mind map.",
+    METADATA_TABLE: "Settings of the store itself.",
+}
+
+_SHARED_NOTES = {
+    "video_id": "Derived from the file's full path",
+    "segment_id": "`video_id`, a colon, then `idx` padded to six digits",
+    "idx": "The segment's position in its video, from 0",
+    "start_s": "Segment start, in seconds",
+    "end_s": "Segment end, in seconds",
+    "keyframe_t_s": "When the frame occurs, in seconds",
+    "text": "What is said during the segment",
+    "visual_embedding": "The frame as a vector, from the vision model",
+    "keyframe_jpeg": "The frame's picture",
+}
+
+COLUMN_NOTES = {
+    VIDEOS_TABLE: {
+        **_SHARED_NOTES,
+        "source_path": "Full path when ingested",
+        "relative_path": "Path within the ingested folder",
+        "duration_s": "Length, in seconds",
+        "fps": "Frames per second",
+        "width": "Picture width, in pixels",
+        "height": "Picture height, in pixels",
+        "codec": "Video codec",
+        "size_bytes": "File size",
+        "ingested_at": "When it was ingested (UTC)",
+        "segment_seconds": "Length setting for `fixed`; 0 for `semantic`",
+        "overlap_seconds": "Overlap setting for `fixed`; 0 for `semantic`",
+        "transcript_full": "The whole transcript",
+    },
+    SEGMENTS_TABLE: {
+        **_SHARED_NOTES,
+        "text_embedding": "The text as a vector, from the text model",
+        "clip_bytes": "The segment as an MP4",
+    },
+    FRAMES_TABLE: {
+        **_SHARED_NOTES,
+        "frames_per_segment": "The setting used at ingest",
+    },
+    TIMELINES_TABLE: {
+        **_SHARED_NOTES,
+        "segment_strategy": "`semantic` or `fixed`",
+        "words": "Every word and when it is said",
+        "shots": "When the picture changes, and how much (0 to 1)",
+        "topics": "Each segment's title and summary, in `idx` order; empty for `fixed`",
+    },
+    MIND_MAPS_TABLE: {
+        **_SHARED_NOTES,
+        "summary": "What the whole video is about",
+        "themes": "Its main themes, each with the `idx` of its segments",
+    },
+    METADATA_TABLE: {
+        "key": "Such as the name of an embedding model setting",
+        "value": "Its value",
+    },
+}
+
+
+def describe_type(dtype: pa.DataType) -> str:
+    """A short readable name for a column type, such as `list of {t_s, score}`."""
+    if pa.types.is_fixed_size_list(dtype):
+        return f"vector of {dtype.list_size}"
+    if pa.types.is_list(dtype):
+        return f"list of {describe_type(dtype.value_type)}"
+    if isinstance(dtype, pa.BaseExtensionType) or pa.types.is_large_binary(dtype):
+        return "blob"
+    if pa.types.is_struct(dtype):
+        names = [dtype.field(i).name for i in range(dtype.num_fields)]
+        # Lance reads a blob column as a descriptor of where its bytes are.
+        return "blob" if {"position", "size"} <= set(names) else f"{{{', '.join(names)}}}"
+    return str(dtype)

@@ -6,7 +6,7 @@ Guidance for Claude Code (and other agents) working in this repository.
 
 `lance-video` indexes a directory of videos into a **LanceDB** store with
 multi-modal embeddings and searches it from a CLI or a Gradio web app. Ingest
-splits each video into overlapping time **segments** and stores, per segment: the
+splits each video into **segments** where the subject or scene changes, as judged by a local LLM, and stores, per segment: the
 transcript text, a text embedding (e5-instruct, 1024-d), a keyframe's visual
 embedding (SigLIP 2, 1152-d), the keyframe JPEG, and a short MP4 clip.
 
@@ -17,7 +17,7 @@ Deep-dive docs live in [`docs/`](docs/README.md): `architecture.md`,
 
 ```bash
 uv sync --all-groups                 # install runtime + dev deps
-uv run pytest                        # tests (382 passed, 6 skipped)
+uv run pytest                        # tests (452 passed, 6 skipped)
 uv run ruff check src tests          # lint
 uv run ruff format --check src tests scripts
 uv run ty check                      # static types (Astral's `ty`, not mypy)
@@ -25,7 +25,7 @@ LV_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py   # opt-in,
 
 uv run lance-video ingest ./videos --db-path ./lance-video.db
 uv run lance-video search "..." --mode text|visual|multi
-uv run lance-video info | reindex
+uv run lance-video info | reindex | mindmap
 uv run lance-video ui                # Gradio at http://127.0.0.1:7860
 ```
 
@@ -42,11 +42,14 @@ before considering a change done.
 Source is `src/lance_video/`. Rough layering (leaf → orchestration → front ends):
 
 - **Pure / config**: `config.py`, `models.py`, `schema.py`, `device.py`,
-  `discovery.py`, `segmenter.py`.
-- **ffmpeg wrappers**: `probe.py`, `clipper.py`, `frames.py`.
+  `discovery.py`, `segmenter.py` (fixed windows).
+- **ffmpeg wrappers**: `probe.py`, `clipper.py`, `frames.py`, `shots.py`.
+- **Local vision-language model**: `vlm.py`, an HTTP client for `llama-server` or
+  `mlx_vlm.server`; `vlm_server.py` starts `llama-server` when none is running. `semantic_segmenter.py` uses it to choose cuts and `mindmap.py` to
+  group the resulting parts into themes (and to draw the map).
 - **Models (lazy, process-cached)**: `transcribe.py`, `embed_text.py`,
   `embed_vision.py`.
-- **Storage**: `store.py` (LanceDB, four tables: `videos` / `segments` / `frames` /
+- **Storage**: `store.py` (LanceDB, six tables: `videos` / `segments` / `frames` / `timelines` / `mind_maps` /
   `_metadata`).
 - **Orchestration**: `stages.py` (8-stage `Stage` protocol), `pipeline.py`.
 - **Retrieval**: `search.py`. **Front ends**: `cli.py` (Typer), `ui_app.py`
@@ -76,6 +79,15 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
 - **Mono downmix**: don't use ffmpeg `-ac 1` on multi-channel audio for Whisper;
   recordings with one channel inverted cancel to silence and transcribe as
   "Thank you." `transcribe._downmix_stereo` handles this per second of audio.
+- **Semantic segments** (the default) need a model server, started on demand by
+  `LocalVLM.check()`; `--segment-by fixed` doesn't. Tests must never start the real one
+  (`conftest.py` blocks it). The model picks from numbered moments, never timestamps; keep it
+  that way. Length must not influence the cuts. `timelines.topics` is aligned with
+  segment `idx`.
+- **Text embeddings** stop at 512 tokens, so `EmbedTextStage` averages pieces.
+- **Shot scores**: ffmpeg's `scene` compares only brightness on YUV input, so
+  `shots.py` converts to RGB first. It samples 5 fps because slide fades are
+  invisible at full rate.
 - **Whisper device**: CTranslate2's own `auto` never picks MPS, so
   `transcribe._resolve_backend` does, along with an explicit compute type.
 - **Multiple frames**: with `frames_per_segment > 1` the main keyframe stays on
@@ -105,7 +117,7 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
   doesn't pay the gradio import unless you launch the UI.
 - The Search tab renders results as a **`gr.Dataframe` table** (not a gallery)
   below the video player; `run_search` returns `(table_rows, raw_hits)` and a
-  row click plays that segment's clip. The UI has four tabs: Search, Ingest,
+  row click plays that segment's clip. The UI has five tabs: Ingest, Search, Mind map,
   Database (auto-refreshes on tab select), and Guide (`guide_markdown()`).
 
 ## Housekeeping

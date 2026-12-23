@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import gradio as gr
 import pytest
 from PIL import Image
 
-from lance_video import store
+from lance_video import store, ui_app, vlm_server
 from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
 from lance_video.pipeline import process_video
 from lance_video.search import SearchHit
@@ -33,9 +34,10 @@ from lance_video.ui_app import (
     rebuild_indexes_action,
     run_ingest_streaming,
     run_search,
+    segment_details,
     segment_media,
 )
-from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
+from tests._fakes import FakeVLM, fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 
 @pytest.fixture
@@ -44,7 +46,9 @@ def ctx(tmp_path: Path, fixture_video: Path) -> AppContext:
     encoders. We bypass `build_context()` (which would download real models)
     by constructing `AppContext` directly with the test fakes."""
     cfg = Config(
-        segmentation=SegmentationConfig(segment_seconds=2.0, merge_short_tail=False),
+        segmentation=SegmentationConfig(
+            strategy="fixed", segment_seconds=2.0, merge_short_tail=False
+        ),
         frames=FrameSamplingConfig(max_long_edge=128, jpeg_quality=60),
         db_path=tmp_path / "db",
     )
@@ -95,11 +99,11 @@ def test_run_search_text(ctx: AppContext) -> None:
     assert len(rows) <= 5
     assert len(raw) == len(rows)
     for rank, row in enumerate(rows, start=1):
-        # Row shape matches the table columns: [#, score, path, time, text].
+        # Row shape matches the table columns: [#, score, title, time, text, video].
         assert len(row) == len(SEARCH_RESULT_COLUMNS)
         assert row[0] == rank
         assert isinstance(row[1], float)
-        assert row[2]  # path is non-empty
+        assert row[5]  # video name is non-empty
         assert row[3].count(":") == 4  # HH:MM:SS–HH:MM:SS time range
     assert all(h.segment_id and h.source_path for h in raw)
 
@@ -195,10 +199,16 @@ def test_result_row_format() -> None:
         end_s=784.5,
         text="hello world",
         score=0.83,
+        title="A greeting",
     )
     row = _result_row(1, hit)
-    assert row == [1, 0.83, "my/video.mp4", hit.time_range(), "hello world"]
+    assert row == [1, 0.83, "A greeting", hit.time_range(), "hello world", "video"]
     assert "00:12:34" in row[3]  # time_range formatting
+
+
+def test_segment_details() -> None:
+    assert segment_details("Intro", "Says hi.", "0–5") == "**Intro** · 0–5\n\nSays hi."
+    assert segment_details("", "", "0–5") == "0–5"
 
 
 # -- build_context behavior --------------------------------------------------
@@ -273,6 +283,25 @@ def test_list_segments_for_video(ctx: AppContext) -> None:
             assert hasattr(r, col)
     # Ordered by idx ascending.
     assert [r.idx for r in rows] == [0, 1, 2, 3, 4]
+    assert [r.time for r in rows][:2] == ["00:00:00–00:00:02", "00:00:02–00:00:04"]
+    assert {r.length_s for r in rows} == {2}
+    assert {(r.title, r.summary) for r in rows} == {("", "")}
+    assert vids[0].segmented_by == "fixed, 2 s"
+
+
+def test_semantic_segments_show_titles_and_summaries(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("lance_video.stages.LocalVLM", lambda *_: FakeVLM([0, 1]))
+    list(run_ingest_streaming(fresh_ctx, fixture_video))
+    [video] = list_videos(fresh_ctx.tables)
+    assert video.segmented_by == "semantic"
+    segments = list_segments_for_video(fresh_ctx.tables, video.video_id)
+    assert segments[0].title == "T0" and segments[0].summary == "S0"
+
+    rows, hits = run_search(fresh_ctx, "anything", "text", None, 5, "", 0.4)
+    assert {(h.title, h.summary) for h in hits} == {(s.title, s.summary) for s in segments}
+    assert rows[0][SEARCH_RESULT_COLUMNS.index("title")] == hits[0].title
 
 
 def test_list_segments_for_unknown_video_id(ctx: AppContext) -> None:
@@ -314,32 +343,104 @@ def _select(index: Any, row_value: list[Any] | None = None) -> gr.SelectData:
     return gr.SelectData(None, {"index": index, "value": None, "row_value": row_value})
 
 
+def test_ingest_progress_is_a_percentage(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    updates = [ui_app.IngestProgress(0.5625, "working"), ui_app.IngestProgress(1.0, "done")]
+    monkeypatch.setattr(ui_app, "run_ingest_streaming", lambda *a, **k: iter(updates))
+    on_ingest = _handler(build_app(ctx), "_on_ingest")
+    options = ("semantic", True, "", "", 30, 0, True, 5, 0, 0.5, 1, 85, 512, False)
+    assert list(on_ingest(str(tmp_path), "", "", *options)) == [(56, "working"), (100, "done")]
+
+
+def test_only_the_selected_segmentation_options_show(ctx: AppContext) -> None:
+    demo = build_app(ctx)
+    labels = {b.label: b for b in demo.blocks.values() if getattr(b, "label", None)}
+    semantic, fixed = labels["describe_pictures"], labels["segment_seconds"]
+
+    def shown(block: Any) -> bool:
+        while block is not None:
+            if block.visible is False:
+                return False
+            block = block.parent
+        return True
+
+    assert labels["segment_by"].value == "semantic"
+    assert shown(semantic) and not shown(fixed)
+
+    on_change = _handler(demo, "_on_segment_by")
+    assert [u["visible"] for u in on_change("fixed")] == [False, True]
+    assert [u["visible"] for u in on_change("semantic")] == [True, False]
+
+
 def test_database_drilldown_handlers(ctx: AppContext) -> None:
     demo = build_app(ctx)
     vid = list_videos(ctx.tables)[0].video_id
 
-    selected, segs, frames, frame_ids, clip, frame = _handler(demo, "_on_video_select")(
+    selected, segs, frames, frame_ids, clip, frame, details = _handler(demo, "_on_video_select")(
         [[vid]], _select([0, 0])
     )
     assert selected == vid
     assert len(segs) == len(frames["value"]) == len(frame_ids) == 5
     assert frames["selected_index"] is None  # drop the previous video's highlight
-    assert clip["value"] is None and frame["value"] is None
+    assert clip["value"] is None and frame["value"] is None and details == ""
 
     on_frame = _handler(demo, "_on_frame_select")
-    clip, frame = on_frame(frame_ids, _select(3))
+    clip, frame, details = on_frame(frame_ids, _select(3))
     assert clip["value"].endswith(".mp4") and frame["value"].endswith(".jpg")
     assert clip["label"] == "Clip · segment #3"
+    assert details == "00:00:06–00:00:08"
     assert "value" not in on_frame(frame_ids, _select(99))[0]
 
     # Sorted table: the clicked row's `idx` cell wins over its display position.
     on_segment = _handler(demo, "_on_segment_select")
-    clip, _ = on_segment(vid, _select([0, 3], [4, 8.0, 10.0, "text"]))
+    clip, _, _ = on_segment(vid, _select([0, 3], [4, 8.0, 10.0, "text"]))
     assert clip["label"] == "Clip · segment #4"
     assert "value" not in on_segment("", _select([0, 0], [4, 8.0, 10.0, "text"]))[0]
 
     cleared = _handler(demo, "_on_video_select")([[vid]], _select([7, 0]))
     assert cleared[:2] == ("", []) and cleared[2]["value"] == [] and cleared[3] == []
+
+
+def test_mind_map_tab(
+    fresh_ctx: AppContext, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeVLM([0, 1])
+    monkeypatch.setattr("lance_video.stages.LocalVLM", lambda *_: fake)
+    monkeypatch.setattr("lance_video.ui_app.LocalVLM", lambda *_: fake)
+    list(run_ingest_streaming(fresh_ctx, fixture_video))
+    [video] = list_videos(fresh_ctx.tables)
+    demo = build_app(fresh_ctx)
+
+    dropdown, drawing, summary, clip, details = _handler(demo, "_on_map_tab")(None)
+    assert dropdown["value"] == video.video_id  # the first video is shown right away
+    assert 'data-kind="part" data-number="0"' in drawing and "Everything" in drawing
+    assert summary == "A video." and clip["value"] is None and details == ""
+
+    def pick(kind: str, number: object) -> tuple[Any, Any]:
+        event = SimpleNamespace(kind=kind, number=number)
+        return _handler(demo, "_on_map_pick")(video.video_id, event)
+
+    clip, details = pick("part", 0)
+    assert clip["value"].endswith(".mp4") and "**T0**" in details and "S0" in details
+    clip, details = pick("theme", 0)
+    assert "value" not in clip and "All of it." in details
+    for kind, number in [("theme", 9), ("part", -1), ("part", "0"), ("other", 0)]:
+        assert all("value" not in update for update in pick(kind, number))
+
+    fresh_ctx.tables.mind_maps.delete("true")
+    assert "No mind map yet" in _handler(demo, "_show_map")(video.video_id)[1]
+    assert _handler(demo, "_on_build_map")(video.video_id, "", "")[1] == "A video."
+
+
+def test_mind_map_needs_titled_segments(ctx: AppContext) -> None:
+    demo = build_app(ctx)
+    vid = list_videos(ctx.tables)[0].video_id
+    assert "No mind map yet" in _handler(demo, "_show_map")(vid)[1]
+    with pytest.raises(gr.Error, match="semantic segmentation"):
+        _handler(demo, "_on_build_map")(vid, "", "")
+    with pytest.raises(gr.Error, match="Choose a video"):
+        _handler(demo, "_on_build_map")(None, "", "")
 
 
 def test_database_delete_clears_drilldown_only_on_success(ctx: AppContext) -> None:
@@ -405,10 +506,32 @@ def test_list_videos_and_segments_round_float32_noise(fresh_ctx: AppContext) -> 
     vrows = list_videos(fresh_ctx.tables)
     assert vrows[0].duration_s == 30.4
     assert vrows[0].fps == 29.97
-    assert vrows[0].segment_seconds == 30.4
+    assert vrows[0].segmented_by == "fixed, 30.4 s"
     srows = list_segments_for_video(fresh_ctx.tables, "f32vid")
-    assert srows[0].start_s == 0.1
-    assert srows[0].end_s == 30.4
+    assert srows[0].time == "00:00:00–00:00:30"
+    assert srows[0].length_s == 30
+
+
+def test_schema_markdown_explains_every_column(ctx: AppContext) -> None:
+    md = ui_app.schema_markdown(ctx.tables)
+    for name in ("videos", "segments", "frames", "timelines", "mind_maps", "_metadata"):
+        assert f"#### `{name}`" in md
+    assert "|  |" not in md  # a column without a note
+    assert "| `text_embedding` | vector of 1024 |" in md
+    assert "| `clip_bytes` | blob |" in md
+    assert "| `shots` | list of {t_s, score} |" in md
+
+
+def test_db_stats_name_the_local_model(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "no Qwen 4 GGUF found" in db_stats_markdown(ctx.tables)
+    monkeypatch.setattr(vlm_server, "find_model", lambda: Path("Qwen4-Q4-00001-of-00002.gguf"))
+    assert "mind maps: `Qwen4-Q4`" in db_stats_markdown(ctx.tables)
+
+    def missing() -> None:
+        raise vlm_server.ServerStartError("LV_VLM_GGUF is set to x, which is not a file")
+
+    monkeypatch.setattr(vlm_server, "find_model", missing)
+    assert "not a file" in db_stats_markdown(ctx.tables)
 
 
 def test_db_stats_markdown_contains_key_facts(ctx: AppContext) -> None:
@@ -544,6 +667,7 @@ def test_run_ingest_streaming_processes_each_video(
     for update in run_ingest_streaming(
         fresh_ctx,
         root,
+        segment_by="fixed",
         segment_seconds=2.0,
         merge_short_tail=False,
         frame_max_long_edge=128,
@@ -567,7 +691,7 @@ def test_run_ingest_streaming_processes_each_video(
 def test_run_ingest_streaming_no_match(fresh_ctx: AppContext, tmp_path: Path) -> None:
     empty = tmp_path / "nothing"
     empty.mkdir()
-    yields = list(run_ingest_streaming(fresh_ctx, empty, segment_seconds=2.0))
+    yields = list(run_ingest_streaming(fresh_ctx, empty, segment_by="fixed", segment_seconds=2.0))
     assert yields
     final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert final_prog == 1.0
@@ -575,7 +699,11 @@ def test_run_ingest_streaming_no_match(fresh_ctx: AppContext, tmp_path: Path) ->
 
 
 def test_run_ingest_streaming_missing_root(fresh_ctx: AppContext, tmp_path: Path) -> None:
-    yields = list(run_ingest_streaming(fresh_ctx, tmp_path / "absent", segment_seconds=2.0))
+    yields = list(
+        run_ingest_streaming(
+            fresh_ctx, tmp_path / "absent", segment_by="fixed", segment_seconds=2.0
+        )
+    )
     final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert final_prog == 1.0
     assert "does not exist" in final_log
@@ -589,14 +717,16 @@ def test_run_ingest_streaming_skip_on_re_run(
     shutil.copy(fixture_video, root / "a.mp4")
 
     # First run writes the row.
-    for _ in run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False):
+    for _ in run_ingest_streaming(
+        fresh_ctx, root, segment_by="fixed", segment_seconds=2.0, merge_short_tail=False
+    ):
         pass
     assert fresh_ctx.tables.segments.count_rows() == 5
 
     # Second run with same config skips.
     last_log = ""
     for update in run_ingest_streaming(
-        fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False
+        fresh_ctx, root, segment_by="fixed", segment_seconds=2.0, merge_short_tail=False
     ):
         last_log = update.log
     assert "skip" in last_log.lower()
@@ -610,11 +740,13 @@ def test_run_ingest_streaming_force_reingests(
     root.mkdir()
     shutil.copy(fixture_video, root / "a.mp4")
 
-    for _ in run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False):
+    for _ in run_ingest_streaming(
+        fresh_ctx, root, segment_by="fixed", segment_seconds=2.0, merge_short_tail=False
+    ):
         pass
     last_log = ""
     for update in run_ingest_streaming(
-        fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False, force=True
+        fresh_ctx, root, segment_by="fixed", segment_seconds=2.0, merge_short_tail=False, force=True
     ):
         last_log = update.log
     assert "succeeded=1" in last_log
@@ -697,7 +829,9 @@ def test_list_videos_empty_and_sorted(
     root.mkdir()
     shutil.copy(fixture_video, root / "z.mp4")
     shutil.copy(fixture_video, root / "a.mp4")
-    for _ in run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False):
+    for _ in run_ingest_streaming(
+        fresh_ctx, root, segment_by="fixed", segment_seconds=2.0, merge_short_tail=False
+    ):
         pass
     rows = list_videos(fresh_ctx.tables)
     assert [r.relative_path for r in rows] == ["a.mp4", "z.mp4"]
@@ -737,7 +871,11 @@ def test_run_ingest_streaming_blank_and_invalid_config(
 
     root = tmp_path / "vids"
     root.mkdir()
-    last = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=5.0, overlap_seconds=5.0))[-1]
+    last = list(
+        run_ingest_streaming(
+            fresh_ctx, root, segment_by="fixed", segment_seconds=5.0, overlap_seconds=5.0
+        )
+    )[-1]
     assert last.fraction == 1.0
     assert "invalid config:" in last.log
 
@@ -755,6 +893,7 @@ def test_run_ingest_streaming_globs_mismatch_and_failure(
     for update in run_ingest_streaming(
         fresh_ctx,
         root,
+        segment_by="fixed",
         segment_seconds=2.0,
         merge_short_tail=False,
         include=("*.mp4",),
@@ -767,7 +906,7 @@ def test_run_ingest_streaming_globs_mismatch_and_failure(
 
     # Different embedder model on populated store aborts before transcribing.
     fresh_ctx.text_embedder.model_name = "other-e5"
-    last = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0))[-1]
+    last = list(run_ingest_streaming(fresh_ctx, root, segment_by="fixed", segment_seconds=2.0))[-1]
     assert last.fraction == 1.0
     assert "ingest aborted:" in last.log
 
@@ -834,7 +973,7 @@ def test_guide_markdown_and_tab_present(ctx: AppContext) -> None:
     tab_labels = [
         getattr(block, "label", None) for block in demo.blocks.values() if isinstance(block, gr.Tab)
     ]
-    assert tab_labels == ["Search", "Ingest", "Database", "Guide"]
+    assert tab_labels == ["Ingest", "Search", "Mind map", "Database", "Guide"]
 
     ingest_inputs = [
         block
@@ -885,6 +1024,7 @@ def test_run_ingest_streaming_forwards_min_tail_seconds(
         run_ingest_streaming(
             fresh_ctx,
             root,
+            segment_by="fixed",
             segment_seconds=6.0,
             merge_short_tail=True,
             min_tail_seconds=4.5,
@@ -905,6 +1045,7 @@ def test_run_ingest_streaming_emits_verbose_stage_progress(
         run_ingest_streaming(
             fresh_ctx,
             root,
+            segment_by="fixed",
             segment_seconds=2.0,
             merge_short_tail=False,
             frame_max_long_edge=128,
@@ -965,7 +1106,11 @@ def test_run_ingest_streaming_cancel_before_and_during_whisper(
     fresh_ctx.get_transcriber = _boom_transcriber  # type: ignore[method-assign]
     pre_ev = threading.Event()
     pre_ev.set()
-    yields = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, cancel_event=pre_ev))
+    yields = list(
+        run_ingest_streaming(
+            fresh_ctx, root, segment_by="fixed", segment_seconds=2.0, cancel_event=pre_ev
+        )
+    )
     assert not called
     final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert final_prog == 0.0
@@ -980,7 +1125,11 @@ def test_run_ingest_streaming_cancel_before_and_during_whisper(
         return fake_transcriber()
 
     fresh_ctx.get_transcriber = _cancel_while_loading  # type: ignore[method-assign]
-    yields2 = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, cancel_event=mid_ev))
+    yields2 = list(
+        run_ingest_streaming(
+            fresh_ctx, root, segment_by="fixed", segment_seconds=2.0, cancel_event=mid_ev
+        )
+    )
     prog2, log2 = yields2[-1].fraction, yields2[-1].log
     assert prog2 == 0.0
     assert "whisper ready" in log2
@@ -1017,6 +1166,7 @@ def test_run_ingest_streaming_cancel_mid_video_indexes_completed(
         run_ingest_streaming(
             fresh_ctx,
             root,
+            segment_by="fixed",
             segment_seconds=2.0,
             merge_short_tail=False,
             frame_max_long_edge=128,
@@ -1060,6 +1210,7 @@ def test_run_ingest_streaming_cancel_during_write_completes_video(
         run_ingest_streaming(
             fresh_ctx,
             root,
+            segment_by="fixed",
             segment_seconds=2.0,
             merge_short_tail=False,
             frame_max_long_edge=128,

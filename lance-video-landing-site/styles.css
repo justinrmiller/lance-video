@@ -480,7 +480,8 @@ html:not(.js) .arch-panel[hidden] { display: block; }
 .stage-meta dd { margin: 2px 0 0; font-size: 0.92rem; color: var(--text); }
 
 .table-grid { display: grid; gap: 20px; }
-@media (min-width: 960px) { .table-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 640px) { .table-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 960px) { .table-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .table-grid .card-head {
   font-family: var(--mono); text-transform: none; letter-spacing: 0;
   font-size: 0.85rem; color: var(--text);
@@ -517,10 +518,9 @@ html:not(.js) .arch-panel[hidden] { display: block; }
 /* Quickstart ------------------------------------------------------------- */
 
 .quickstart-grid { display: grid; gap: 20px; }
-@media (min-width: 960px) { .quickstart-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 960px) { .quickstart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .quickstart-grid .card-body { display: flex; flex-direction: column; gap: 14px; }
 .platform-meta { color: var(--soft); font-size: 0.95rem; margin: 0; }
-@media (min-width: 960px) { .platform-meta { min-height: 3.1em; } }
 .quickstart-grid .small { margin: 0; }
 .quickstart-foot { margin-top: 28px; }
 
