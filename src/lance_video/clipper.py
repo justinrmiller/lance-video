@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,12 @@ def _run_ffmpeg(args: list[str]) -> subprocess.CompletedProcess[bytes]:
 # we coarse input-seek to `start_s - _ACCURATE_SEEK_WINDOW` then fine output-seek
 # the remainder — accurate and fast even far into a long file.
 _ACCURATE_SEEK_WINDOW = 10.0
+
+
+# Pin the tracks: ffmpeg's own choice prefers default-flagged or higher-channel
+# audio, which may not be the first track that `transcribe` uses. `V` skips
+# attached cover art, and `?` keeps silent videos working.
+_MAP_ARGS = ["-map", "0:V:0", "-map", "0:a:0?"]
 
 
 def _accurate_seek_args(path: Path, start_s: float) -> list[str]:
@@ -62,8 +69,10 @@ def extract_clip_bytes(
     """
     if not path.exists():
         raise FileNotFoundError(path)
-    if end_s <= start_s:
-        raise ValueError(f"end_s ({end_s}) must be > start_s ({start_s})")
+    if not math.isfinite(start_s) or start_s < 0:
+        raise ValueError(f"start_s must be finite and >= 0, got {start_s}")
+    if not math.isfinite(end_s) or end_s <= start_s:
+        raise ValueError(f"end_s ({end_s}) must be finite and > start_s ({start_s})")
 
     ffmpeg = _ffmpeg_path()
     duration = end_s - start_s
@@ -83,8 +92,11 @@ def extract_clip_bytes(
                 str(path),
                 "-t",
                 f"{duration}",
+                *_MAP_ARGS,
                 "-c",
                 "copy",
+                "-avoid_negative_ts",
+                "make_zero",
                 "-movflags",
                 "+faststart",
                 "-y",
@@ -102,8 +114,13 @@ def extract_clip_bytes(
             *_accurate_seek_args(path, start_s),
             "-t",
             f"{duration}",
+            *_MAP_ARGS,
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v",
             "libx264",
+            "-pix_fmt",
+            "yuv420p",
             "-preset",
             "veryfast",
             "-c:a",

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pyarrow as pa
 
-from video_lance.schema import (
+from lance_video.schema import (
     METADATA_TABLE,
     SEGMENTS_TABLE,
     TEXT_EMBED_DIM,
@@ -56,15 +56,15 @@ def test_segments_schema_fields() -> None:
 
 
 def test_blob_metadata_tags_present() -> None:
-    """Blob V1 opt-in is the whole point of this project — the tag MUST be on
-    both blob columns or LanceDB will store them inline as regular bytes."""
+    """Blob opt-in is a core invariant — the tag MUST be on both blob columns
+    (promoted to Blob V2 on format 2.2+, Blob V1 on format 2.1)."""
     for column in ("clip_bytes", "keyframe_jpeg"):
         field = segments_schema.field(column)
         assert field.type == pa.large_binary(), column
         meta = field.metadata or {}
         # Arrow metadata keys/values are bytes.
         assert meta.get(b"lance-encoding:blob") == b"true", (
-            f"{column} missing Blob V1 metadata tag (got {meta})"
+            f"{column} missing blob metadata tag (got {meta})"
         )
 
 

@@ -9,15 +9,16 @@ VISION_EMBED_DIM = 1152  # google/siglip2-so400m-patch14-384 (same dim as SigLIP
 
 VIDEOS_TABLE = "videos"
 SEGMENTS_TABLE = "segments"
+FRAMES_TABLE = "frames"
 METADATA_TABLE = "_metadata"
 
-# Blob V1 opt-in: tagging a binary column with `lance-encoding:blob=true` tells
-# Lance to store the payload out-of-line — the column holds descriptors, not the
-# raw bytes — so large values don't bloat columnar scans. Reads go through
-# `Dataset.take_blobs`. This is the legacy blob encoding (Lance file format
-# <= 2.1). The newer adaptive Blob V2 (inline / packed / dedicated / external,
-# file format 2.2+) is a future upgrade, currently blocked on LanceDB being able
-# to *create* 2.2 datasets — `lancedb` 0.33's create_table pins format 2.1.
+# Blob storage opt-in: tagging a `large_binary` column with
+# `lance-encoding:blob=true` tells Lance to store the payload out-of-line so
+# large values don't bloat columnar scans. Reads go through `Dataset.take_blobs`.
+# On Lance file format <= 2.1 this produces Blob V1; `lancedb` 0.42+ defaults
+# new tables to format 2.2 and automatically promotes `lance-encoding:blob=true`
+# columns to adaptive Blob V2 (`lance.blob.v2`). `Dataset.take_blobs` reads both,
+# and keeping the metadata tag preserves compatibility with older 2.1 stores.
 _BLOB_METADATA = {"lance-encoding:blob": "true"}
 
 
@@ -52,6 +53,26 @@ segments_schema = pa.schema(
         pa.field("text_embedding", pa.list_(pa.float32(), TEXT_EMBED_DIM)),
         pa.field("visual_embedding", pa.list_(pa.float32(), VISION_EMBED_DIM)),
         pa.field("clip_bytes", pa.large_binary(), metadata=_BLOB_METADATA),
+        pa.field("keyframe_jpeg", pa.large_binary(), metadata=_BLOB_METADATA),
+    ]
+)
+
+
+# Additional frames for segments sampled with `frames_per_segment > 1`. The main
+# keyframe stays on `segments`, so single-frame stores leave this empty. Column
+# names shared with `segments` mean the same thing, which lets one SQL filter
+# apply to both tables; `keyframe_t_s` is this frame's own timestamp.
+frames_schema = pa.schema(
+    [
+        pa.field("segment_id", pa.string()),
+        pa.field("video_id", pa.string()),
+        pa.field("idx", pa.int32()),
+        pa.field("start_s", pa.float32()),
+        pa.field("end_s", pa.float32()),
+        pa.field("keyframe_t_s", pa.float32()),
+        pa.field("text", pa.string()),
+        pa.field("frames_per_segment", pa.int32()),  # setting used at ingest
+        pa.field("visual_embedding", pa.list_(pa.float32(), VISION_EMBED_DIM)),
         pa.field("keyframe_jpeg", pa.large_binary(), metadata=_BLOB_METADATA),
     ]
 )

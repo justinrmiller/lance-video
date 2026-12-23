@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import io
+import math
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from PIL import Image
 
-from video_lance.config import FrameSamplingConfig
+from lance_video.config import FrameSamplingConfig
 
 
 class FrameExtractError(RuntimeError):
@@ -32,6 +34,29 @@ def _downscale_long_edge(image: Image.Image, max_long_edge: int) -> Image.Image:
     return image.resize(new_size, Image.Resampling.LANCZOS)
 
 
+def sample_times(
+    start_s: float, end_s: float, cfg: FrameSamplingConfig, *, frame_eps: float
+) -> tuple[float, list[float]]:
+    """Return `(main, extras)` timestamps to grab for the window [start_s, end_s).
+
+    With one frame per segment that's just `cfg.position`. With more, they sit at
+    the centers of equal slices of the window and `main` is the one nearest
+    `cfg.position`. Extras less than a frame apart from another are dropped.
+    """
+    n = cfg.frames_per_segment
+    fractions = [cfg.position] if n == 1 else [(k + 0.5) / n for k in range(n)]
+    fractions.sort(key=lambda f: abs(f - cfg.position))
+    # `end_s` is exclusive: stay a frame short of it so position=1.0 doesn't grab
+    # the next segment's first frame (or run past the video's end).
+    latest = max(start_s, end_s - frame_eps)
+    times: list[float] = []
+    for f in fractions:
+        t = min(start_s + (end_s - start_s) * f, latest)
+        if all(abs(t - other) >= frame_eps for other in times):
+            times.append(t)
+    return times[0], sorted(times[1:])
+
+
 # When `t_s` is beyond this many seconds we do a coarse input seek to
 # `t_s - _ACCURATE_SEEK_WINDOW` (fast, keyframe-granular) followed by a fine
 # output seek across the remaining window (frame-accurate). For small `t_s` we
@@ -47,6 +72,38 @@ def _seek_args(path: Path, t_s: float) -> list[str]:
         return ["-i", str(path), "-ss", f"{t_s}"]
     coarse = t_s - _ACCURATE_SEEK_WINDOW
     return ["-ss", f"{coarse}", "-i", str(path), "-ss", f"{_ACCURATE_SEEK_WINDOW}"]
+
+
+def _last_frame_before(ffmpeg: str, path: Path, t_s: float) -> subprocess.CompletedProcess[bytes]:
+    """Grab the frame still on screen at `t_s` when no later frame exists.
+
+    Screen recordings often hold their final frame for many seconds, so seeking
+    to `t_s` finds nothing. Decode from the preceding keyframe to the end,
+    overwriting one image, and keep the last. `stdout` carries the image bytes.
+    """
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "frame.bmp"
+        args = [
+            ffmpeg,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-noaccurate_seek",
+            "-ss",
+            f"{t_s}",
+            "-i",
+            str(path),
+            "-map",
+            "0:V:0",
+            "-fps_mode",
+            "passthrough",
+            "-update",
+            "1",
+            str(out),
+        ]
+        result = subprocess.run(args, capture_output=True, check=False)
+        result.stdout = out.read_bytes() if out.exists() else b""
+        return result
 
 
 def extract_keyframe(
@@ -66,15 +123,18 @@ def extract_keyframe(
     """
     if not path.exists():
         raise FileNotFoundError(path)
-    if t_s < 0:
-        raise ValueError(f"t_s must be >= 0, got {t_s}")
+    if not math.isfinite(t_s) or t_s < 0:
+        raise ValueError(f"t_s must be finite and >= 0, got {t_s}")
 
+    ffmpeg = _ffmpeg_path()
     args = [
-        _ffmpeg_path(),
+        ffmpeg,
         "-nostdin",
         "-loglevel",
         "error",
         *_seek_args(path, t_s),
+        "-map",
+        "0:V:0",
         "-frames:v",
         "1",
         "-f",
@@ -84,6 +144,8 @@ def extract_keyframe(
         "pipe:1",
     ]
     result = subprocess.run(args, capture_output=True, check=False)
+    if result.returncode == 0 and not result.stdout and t_s > 0:
+        result = _last_frame_before(ffmpeg, path, t_s)
     if result.returncode != 0 or not result.stdout:
         raise FrameExtractError(
             f"ffmpeg frame extraction failed for {path} at t={t_s}: "

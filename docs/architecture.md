@@ -31,14 +31,14 @@ flowchart TD
 
 ## Module map
 
-Every module lives under `src/video_lance/`. They form a rough dependency
+Every module lives under `src/lance_video/`. They form a rough dependency
 gradient from pure/leaf modules up to the orchestration and front ends.
 
 | Layer | Module | Responsibility |
 |---|---|---|
 | Config & models | `config.py` | Pydantic `SegmentationConfig`, `FrameSamplingConfig`, `Config` (validation lives here). |
 | | `models.py` | `TranscriptWord`, `Transcript`, `VideoMeta` value objects. |
-| | `schema.py` | PyArrow schemas, embedding-dim constants, Blob V1 column tags, table names. |
+| | `schema.py` | PyArrow schemas, embedding-dim constants, Blob column metadata tags, table names. |
 | Leaf helpers (pure / thin I/O) | `device.py` | `autodetect_device` / `resolve_device` (`auto`→`cuda`/`mps`/`cpu`). |
 | | `discovery.py` | Recursive dir walk with include/exclude globs. |
 | | `segmenter.py` | `compute_segments` — pure, no I/O; windowing + sentence snapping. |
@@ -57,7 +57,7 @@ gradient from pure/leaf modules up to the orchestration and front ends.
 
 ## Data model
 
-Three tables, defined in `schema.py` and opened/created idempotently by
+Four tables, defined in `schema.py` and opened/created idempotently by
 `store.ensure_tables`.
 
 ### `videos` — one row per ingested file
@@ -71,8 +71,15 @@ whether the segmentation config changed (see [pipeline.md](pipeline.md#idempoten
 ### `segments` — one row per time window
 `segment_id` (PK), `video_id` (FK), `idx`, `start_s`, `end_s`, `keyframe_t_s`,
 `text`, `text_embedding` (fixed-size list, 1024), `visual_embedding`
-(fixed-size list, 1152), `clip_bytes` (**Blob V1**), `keyframe_jpeg`
-(**Blob V1**).
+(fixed-size list, 1152), `clip_bytes` (**Blob V2/V1**), `keyframe_jpeg`
+(**Blob V2/V1**).
+
+### `frames` — one row per extra sampled frame
+Filled only when ingesting with `frames_per_segment > 1`; the main keyframe stays
+on `segments`. `segment_id` (FK), `video_id` (FK), `idx`, `start_s`, `end_s`,
+`keyframe_t_s` (this frame's time), `text`, `frames_per_segment` (the setting used,
+so changing it triggers a re-ingest), `visual_embedding` (1152), `keyframe_jpeg`
+(**Blob V2/V1**).
 
 ### `_metadata` — free-form key/value
 Currently persists the two embedding-model identifiers the store was built with
@@ -85,26 +92,29 @@ re-ingest.
   invalidates the ID (a content-hash scheme is a known future upgrade).
 - `segment_id = f"{video_id}:{idx:06d}"`.
 
-## Blob V1 storage
+## Blob storage (Blob V2 / legacy Blob V1)
 
 `clip_bytes` and `keyframe_jpeg` are `pa.large_binary()` fields tagged with
 `{"lance-encoding:blob": "true"}` (`schema._BLOB_METADATA`). Lance stores the
 payload **out-of-line**; the column holds descriptors, not raw bytes, so large
 binaries don't bloat columnar scans.
 
+- On `lancedb` 0.42+ (Lance file format 2.2+), `create_table` automatically
+  promotes these columns to adaptive **Blob V2**
+  (`extension<lance.blob.v2<BlobType>>`).
+- On older format 2.1 stores they remain **Blob V1**; keeping the metadata tag
+  preserves backward compatibility.
+
 Consequence: a normal read returns descriptors, **not** the bytes. To get bytes
 back, `store.read_segment_blob(tables, segment_id, column)` resolves the segment
-to its Lance `_rowid`, then calls `Dataset.take_blobs(column, ids=[rowid])`. The
-UI uses this to render keyframes and to materialize a clip to a tempfile for the
-`<video>` element.
-
-> Blob V2 (inline/packed/dedicated/external, Lance file format 2.2+) is a future
-> upgrade, currently gated on `lancedb`'s `create_table` still pinning format
-> 2.1. `BLOB_COLUMNS` in `store.py` is the allow-list of blob columns.
+to its Lance `_rowid`, then calls `Dataset.take_blobs(column, ids=[rowid])`
+(which works for both V1 and V2). The UI uses this to materialize a clip to a
+tempfile for the `<video>` element. `BLOB_COLUMNS` in `store.py` is the
+allow-list of blob columns.
 
 ## Models and devices
 
-Three model families, all loaded **lazily** (imports of `video_lance` do not
+Three model families, all loaded **lazily** (imports of `lance_video` do not
 drag in torch) and **process-cached** by a `(model_name, device)` (or
 `(model_name, device, compute_type)`) key:
 
@@ -124,7 +134,12 @@ drag in torch) and **process-cached** by a `(model_name, device)` (or
   `VISION_EMBED_DIM`) and re-exported by the embedder modules; `SegmentRow`
   validates them in `__post_init__`.
 - **Device**: `resolve_device("auto")` prefers `cuda`, then `mps`, then `cpu`.
-  `cuda`/`mps`/`cpu` pass through; anything else raises.
+  `cuda`/`mps`/`cpu` pass through; anything else raises. Whisper runs on
+  CTranslate2, not torch, so `transcribe._resolve_backend` makes the same choice
+  from what CTranslate2 supports, uses float16 where available (float32 on CPU),
+  and falls back to CPU if its experimental MPS backend fails to load.
+- **SigLIP queries are lowercased** before encoding: the model expects lowercase
+  text and its tokenizer is case-sensitive.
 
 ## Config surface
 

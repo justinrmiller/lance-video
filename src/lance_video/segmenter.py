@@ -1,7 +1,13 @@
 from __future__ import annotations
 
-from video_lance.config import SegmentationConfig
-from video_lance.models import TranscriptWord
+import math
+
+from lance_video.config import SegmentationConfig
+from lance_video.models import TranscriptWord
+
+# A leftover this short can hold less than one frame, which yields a clip with no
+# video. Fold it into the last segment even when `merge_short_tail` is off.
+_MIN_SEGMENT_SECONDS = 0.1
 
 
 def compute_segments(
@@ -10,7 +16,7 @@ def compute_segments(
     transcript: list[TranscriptWord] | None = None,
 ) -> list[tuple[float, float]]:
     """Return list of (start_s, end_s) tuples covering [0, duration_s]."""
-    if duration_s <= 0:
+    if not math.isfinite(duration_s) or duration_s <= 0:
         return []
     if duration_s <= cfg.segment_seconds:
         return [(0.0, duration_s)]
@@ -22,9 +28,9 @@ def compute_segments(
     i = 0
     while True:
         start = i * step
-        if start >= duration_s:
-            break
         end = min(start + cfg.segment_seconds, duration_s)
+        if duration_s - end < _MIN_SEGMENT_SECONDS:
+            end = duration_s
         segments.append((start, end))
         if end >= duration_s:
             break
@@ -38,7 +44,12 @@ def compute_segments(
             segments.pop()
 
     if cfg.sentence_snap_tolerance_seconds > 0 and transcript is not None:
-        segments = _snap_to_sentences(segments, transcript, cfg.sentence_snap_tolerance_seconds)
+        segments = _snap_to_sentences(
+            segments,
+            transcript,
+            cfg.sentence_snap_tolerance_seconds,
+            duration_s,
+        )
 
     return segments
 
@@ -47,8 +58,9 @@ def _snap_to_sentences(
     segments: list[tuple[float, float]],
     transcript: list[TranscriptWord],
     tol: float,
+    duration_s: float,
 ) -> list[tuple[float, float]]:
-    sentence_ends = [w.end for w in transcript if w.is_sentence_end]
+    sentence_ends = [w.end for w in transcript if w.is_sentence_end and 0.0 < w.end < duration_s]
     if not sentence_ends:
         return segments
 
@@ -58,13 +70,13 @@ def _snap_to_sentences(
     # Snap the end of each non-final segment to the nearest sentence-ending word.
     for i in range(n - 1):
         new_end = _snap_boundary(snapped[i][1], sentence_ends, tol)
-        if new_end is not None and new_end > snapped[i][0]:
+        if new_end is not None and new_end > snapped[i][0] + 1e-3:
             snapped[i][1] = new_end
 
     # Snap the start of each non-first segment to the nearest sentence-ending word.
     for i in range(1, n):
         new_start = _snap_boundary(snapped[i][0], sentence_ends, tol)
-        if new_start is not None and new_start < snapped[i][1]:
+        if new_start is not None and new_start < snapped[i][1] - 1e-3:
             snapped[i][0] = new_start
 
     return [(s, e) for s, e in snapped]

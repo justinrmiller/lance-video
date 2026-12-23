@@ -17,10 +17,10 @@ import numpy as np
 import torch
 from PIL import Image
 
-from video_lance.embed_text import E5Embedder
-from video_lance.embed_vision import SigLIPEmbedder
-from video_lance.schema import TEXT_EMBED_DIM, VISION_EMBED_DIM
-from video_lance.transcribe import WhisperTranscriber
+from lance_video.embed_text import E5Embedder
+from lance_video.embed_vision import SigLIPEmbedder
+from lance_video.schema import TEXT_EMBED_DIM, VISION_EMBED_DIM
+from lance_video.transcribe import WhisperTranscriber
 
 
 def _pseudo_text_vec(text: str) -> np.ndarray:
@@ -131,7 +131,7 @@ class _FakeWhisperModel:
 
     def transcribe(
         self,
-        path: str,
+        audio: Any,
         **_kwargs: Any,
     ) -> tuple[list[_FakeWhisperSegment], _FakeWhisperInfo]:
         sentences = ["red.", "green.", "blue.", "yellow.", "magenta."]

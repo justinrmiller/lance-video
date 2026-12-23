@@ -1,26 +1,26 @@
-"""Verify that the segments table is using LanceDB blob columns (Blob V1).
+"""Verify that the segments table is using LanceDB blob columns (Blob V2 or V1).
 
-Run against an existing video-lance DB:
+Run against an existing lance-video DB:
 
-    uv run python scripts/verify_blob.py --db-path ./video-lance.db
+    uv run python scripts/verify_blob.py --db-path ./lance-video.db
 
-"Blob V1" here means the legacy `lance-encoding:blob` field-metadata encoding
-that stores large binary payloads out-of-line (Lance file format <= 2.1). The
-newer adaptive Blob V2 (file format 2.2+) uses a different opt-in — the
-`lance.blob.v2` Arrow extension type — and is not yet reachable through
-`lancedb` 0.33, whose create_table pins format 2.1. When that lands, this
-script is the natural place to assert the upgraded encoding.
+Supports both encodings:
+
+- **Blob V2** (Lance file format 2.2+, `lancedb` 0.42+ default): fields use the
+  `lance.blob.v2` Arrow extension type (`extension<lance.blob.v2<BlobType>>`).
+- **Blob V1** (legacy Lance file format <= 2.1): `large_binary` fields carry
+  the `lance-encoding:blob = true` field metadata.
 
 Checks performed:
 
-1. The `clip_bytes` and `keyframe_jpeg` fields on the segments table carry
-   the `lance-encoding:blob = true` metadata (this is the Blob V1 opt-in).
+1. The `clip_bytes` and `keyframe_jpeg` fields on the segments table use either
+   Blob V2 (`lance.blob.v2`) or Blob V1 (`lance-encoding:blob = true`).
 2. The underlying Lance dataset exposes `take_blobs`, the blob read API.
 3. We can fetch the bytes of one row's `clip_bytes` and `keyframe_jpeg` via
    `take_blobs` and they're non-empty.
 
-Exits 0 with "Blob V1 OK" on success, non-zero with the failing assertion
-otherwise.
+Exits 0 with `"Blob V2 OK"` (or `"Blob V1 OK"` for legacy stores) on success,
+non-zero with the failing assertion otherwise.
 """
 
 from __future__ import annotations
@@ -29,39 +29,58 @@ import argparse
 import sys
 from pathlib import Path
 
-from video_lance import store
+import pyarrow as pa
+
+from lance_video import store
 
 EXPECTED_BLOB_COLUMNS = ("clip_bytes", "keyframe_jpeg")
+BLOB_V2_EXTENSION_NAME = "lance.blob.v2"
 BLOB_METADATA_KEY = b"lance-encoding:blob"
 BLOB_METADATA_VALUE = b"true"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db-path", type=Path, default=Path("./video-lance.db"))
+    parser.add_argument("--db-path", type=str, default="./lance-video.db")
     args = parser.parse_args()
 
-    if not args.db_path.exists():
-        print(f"error: no database at {args.db_path}", file=sys.stderr)
+    db_target = store.normalize_db_path(args.db_path)
+    if isinstance(db_target, Path) and not db_target.exists():
+        print(f"error: no database at {db_target}", file=sys.stderr)
         return 2
 
-    db = store.connect(args.db_path)
+    db = store.connect(db_target)
     tables = store.ensure_tables(db)
     ds = tables.segments.to_lance()
 
-    # 1. Schema metadata opt-in.
+    # 1. Schema blob opt-in (Blob V2 extension type or legacy Blob V1 metadata).
     schema = ds.schema
+    detected_versions: set[str] = set()
     for column in EXPECTED_BLOB_COLUMNS:
         field = schema.field(column)
         meta = field.metadata or {}
-        if meta.get(BLOB_METADATA_KEY) != BLOB_METADATA_VALUE:
+        if (
+            isinstance(field.type, pa.ExtensionType)
+            and field.type.extension_name == BLOB_V2_EXTENSION_NAME
+        ):
+            detected_versions.add("V2")
+            print(f"  ✓ {column}: Blob V2 (extension<{BLOB_V2_EXTENSION_NAME}>)")
+        elif meta.get(BLOB_METADATA_KEY) == BLOB_METADATA_VALUE:
+            detected_versions.add("V1")
+            print(f"  ✓ {column}: Blob V1 (lance-encoding:blob=true)")
+        else:
             print(
-                f"FAIL: field {column!r} is missing "
-                f"`lance-encoding:blob=true` metadata (got {dict(meta)!r})",
+                f"FAIL: field {column!r} is neither Blob V2 "
+                f"({BLOB_V2_EXTENSION_NAME}) nor Blob V1 "
+                f"(`lance-encoding:blob=true`) "
+                f"(type={field.type}, metadata={dict(meta)!r})",
                 file=sys.stderr,
             )
             return 1
-        print(f"  ✓ {column}: lance-encoding:blob=true")
+
+    ok_label = f"Blob {sorted(detected_versions)[-1]} OK"
+    if len(detected_versions) > 1:
+        ok_label = f"Blob {'+'.join(sorted(detected_versions))} OK"
 
     # 2/3. Blob read path against a real row.
     if not hasattr(ds, "take_blobs"):
@@ -72,22 +91,23 @@ def main() -> int:
     row_ids = row_arrow.column("_rowid").to_pylist()
     if not row_ids:
         print("warn: segments table is empty — schema check passed but no rows to read")
-        print("Blob V1 OK")
+        print(ok_label)
         return 0
 
     rid = row_ids[0]
     for column in EXPECTED_BLOB_COLUMNS:
         blobs = ds.take_blobs(column, ids=[rid])
-        if not blobs:
+        blob = blobs[0] if blobs else None
+        if blob is None:
             print(f"FAIL: take_blobs returned no blob for {column} row {rid}", file=sys.stderr)
             return 1
-        data = bytes(blobs[0].read())
+        data = bytes(blob.read())
         if not data:
             print(f"FAIL: blob for {column} row {rid} is empty", file=sys.stderr)
             return 1
         print(f"  ✓ {column}: take_blobs returned {len(data)} bytes")
 
-    print("Blob V1 OK")
+    print(ok_label)
     return 0
 
 

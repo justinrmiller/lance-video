@@ -30,3 +30,7 @@ class VideoMeta(BaseModel):
     height: int
     codec: str
     size_bytes: int
+
+
+class IngestCancelled(Exception):
+    """Raised internally when cooperative ingest cancellation is requested."""

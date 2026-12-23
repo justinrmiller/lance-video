@@ -1,10 +1,10 @@
-# video-lance — common developer tasks.
+# lance-video — common developer tasks.
 #
 # Everything runs through `uv run` so targets use the locked environment
 # without needing an activated venv. Run `make` (or `make help`) for the list.
 
 # Override on the command line, e.g. `make ingest DB=./demo.db DIR=./clips`.
-DB  ?= ./video-lance.db
+DB  ?= ./lance-video.db
 DIR ?= ./videos
 
 .DEFAULT_GOAL := help
@@ -63,7 +63,7 @@ cov-html: ## Run tests and write an HTML coverage report to htmlcov/
 
 .PHONY: integration
 integration: ## Run the opt-in real-model integration suite (~6 GB of weights)
-	VL_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
+	LV_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
 
 .PHONY: pre-commit
 pre-commit: ## Run every pre-commit hook against the whole tree
@@ -73,24 +73,24 @@ pre-commit: ## Run every pre-commit hook against the whole tree
 check: lint fmt-check typecheck test ## Run the full CI gate locally (lint + format + typecheck + test)
 
 # ---------------------------------------------------------------------------
-# Application — see `uv run video-lance --help` for every flag.
+# Application — see `uv run lance-video --help` for every flag.
 # ---------------------------------------------------------------------------
 
 .PHONY: ingest
 ingest: ## Ingest DIR into DB (override DIR=… DB=…)
-	uv run video-lance ingest $(DIR) --db-path $(DB)
+	uv run lance-video ingest $(DIR) --db-path $(DB)
 
 .PHONY: info
 info: ## Report row counts, embedding models, and indexes for DB
-	uv run video-lance info --db-path $(DB)
+	uv run lance-video info --db-path $(DB)
 
 .PHONY: reindex
 reindex: ## Drop and rebuild the FTS + vector indexes on DB
-	uv run video-lance reindex --db-path $(DB)
+	uv run lance-video reindex --db-path $(DB)
 
 .PHONY: ui
 ui: ## Launch the Gradio web UI against DB
-	uv run video-lance ui --db-path $(DB)
+	uv run lance-video ui --db-path $(DB)
 
 .PHONY: demo
 demo: ## One-shot ingest + search demo (scripts/demo.sh, builds ./demo.db)

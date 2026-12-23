@@ -5,13 +5,16 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
+from lancedb.index import FTS, IvfFlat, IvfPq
 from PIL import Image
 
-from video_lance import store
-from video_lance.embed_text import E5Embedder
-from video_lance.embed_vision import SigLIPEmbedder
+from lance_video import store
+from lance_video.config import MAX_FRAMES_PER_SEGMENT
+from lance_video.embed_text import E5Embedder
+from lance_video.embed_vision import SigLIPEmbedder
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +23,7 @@ logger = logging.getLogger(__name__)
 FTS_INDEX_NAME = "text_idx"
 TEXT_VEC_INDEX_NAME = "text_embedding_idx"
 VISUAL_VEC_INDEX_NAME = "visual_embedding_idx"
+FRAMES_VEC_INDEX_NAME = "frames_visual_embedding_idx"
 
 # This module plumbs the text / visual / multi search modes over LanceDB.
 
@@ -39,10 +43,13 @@ class SearchHit:
     text: str
     score: float
     components: dict[str, float] = field(default_factory=dict)
+    # Timestamp of the frame that matched, for hits found by visual similarity.
+    frame_t_s: float | None = None
 
     def deep_link(self) -> str:
         """A file://...#t=start,end URL the CLI prints."""
-        return f"file://{self.source_path}#t={self.start_s:.1f},{self.end_s:.1f}"
+        encoded = quote(self.source_path, safe="/:")
+        return f"file://{encoded}#t={self.start_s:.1f},{self.end_s:.1f}"
 
     def time_range(self) -> str:
         return f"{format_timestamp(self.start_s)}–{format_timestamp(self.end_s)}"
@@ -50,10 +57,9 @@ class SearchHit:
 
 def format_timestamp(seconds: float) -> str:
     """`754.5` → `'00:12:34'`. Used in the CLI's per-hit output line."""
-    s = max(0.0, float(seconds))
-    h = int(s // 3600)
-    m = int((s % 3600) // 60)
-    sec = int(s % 60)
+    total = int(max(0.0, float(seconds)))
+    h, rem = divmod(total, 3600)
+    m, sec = divmod(rem, 60)
     return f"{h:02d}:{m:02d}:{sec:02d}"
 
 
@@ -67,11 +73,31 @@ def _vector_search(
     limit: int,
     sql_filter: str | None,
 ) -> list[dict[str, Any]]:
-    builder = table.search(qvec.astype(np.float32), vector_column_name=column)
+    builder = table.search(qvec.astype(np.float32), vector_column_name=column).metric("cosine")
     if sql_filter:
         builder = builder.where(sql_filter)
     rows: list[dict[str, Any]] = builder.limit(limit).to_arrow().to_pylist()
     return rows
+
+
+def _visual_search(
+    tables: store.StoreTables, qvec: np.ndarray, limit: int, sql_filter: str | None
+) -> list[dict[str, Any]]:
+    """Rank segments by their best-matching frame.
+
+    Combines each segment's main keyframe with any extra sampled frames, keeping
+    one row per segment whose `keyframe_t_s` is the frame that matched.
+    """
+    rows = _vector_search(tables.segments, "visual_embedding", qvec, limit, sql_filter)
+    if tables.frames.count_rows() > 0:
+        # Up to this many extra frames can belong to one segment, so this always
+        # reaches at least `limit` distinct segments.
+        fetch = limit * (MAX_FRAMES_PER_SEGMENT - 1)
+        rows += _vector_search(tables.frames, "visual_embedding", qvec, fetch, sql_filter)
+    best: dict[str, dict[str, Any]] = {}
+    for row in sorted(rows, key=lambda r: float(r["_distance"])):
+        best.setdefault(row["segment_id"], row)
+    return list(best.values())[:limit]
 
 
 def _fts_search(
@@ -113,11 +139,15 @@ def _rrf_fuse(
         raise ValueError(f"weights length {len(weights)} != lists length {n}")
     if labels is not None and len(labels) != n:
         raise ValueError(f"labels length {len(labels)} != lists length {n}")
+    if limit <= 0:
+        return []
     label_names = labels if labels is not None else tuple(f"src_{i}" for i in range(n))
 
     scores: dict[str, float] = {}
     components: dict[str, dict[str, float]] = {}
     for label, rows, w in zip(label_names, ranked_lists, weights, strict=True):
+        if w <= 0.0:
+            continue
         for rank, row in enumerate(rows):
             sid = row["segment_id"]
             contribution = w / (k + rank + 1)
@@ -145,6 +175,7 @@ def _hit_from_row(
     videos: dict[str, dict[str, Any]],
     score: float,
     components: dict[str, float] | None = None,
+    frame_t_s: float | None = None,
 ) -> SearchHit:
     video = videos.get(row["video_id"], {})
     return SearchHit(
@@ -158,6 +189,7 @@ def _hit_from_row(
         text=str(row.get("text") or ""),
         score=score,
         components=components or {},
+        frame_t_s=frame_t_s,
     )
 
 
@@ -204,6 +236,8 @@ def search_text(
     fused with RRF rather than going through LanceDB's `query_type='hybrid'`
     so we get consistent behavior regardless of which indexes exist.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
     qvec = text_embedder.encode_query(query)
     vec_rows = _vector_search(tables.segments, "text_embedding", qvec, limit * 3, sql_filter)
 
@@ -256,6 +290,8 @@ def search_visual(
     or `image` (a PIL image / bytes / path, encoded with the SigLIP image
     tower) must be supplied.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
     if (query is None) == (image is None):
         raise ValueError("provide exactly one of `query` or `image`")
 
@@ -267,7 +303,7 @@ def search_visual(
         assert query is not None
         qvec = vision_embedder.encode_text(query)
 
-    rows = _vector_search(tables.segments, "visual_embedding", qvec, limit, sql_filter)
+    rows = _visual_search(tables, qvec, limit, sql_filter)
     videos = _fetch_video_index(tables, rows)
     return [
         _hit_from_row(
@@ -275,6 +311,7 @@ def search_visual(
             videos=videos,
             score=_cosine_similarity_from_distance(r.get("_distance", 1.0)),
             components={"visual": _cosine_similarity_from_distance(r.get("_distance", 1.0))},
+            frame_t_s=float(r["keyframe_t_s"]),
         )
         for r in rows
     ]
@@ -296,27 +333,42 @@ def search_multi(
     `1 - visual_weight` is the weight on the e5-text→text ranking. The
     default is 0.4.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
     if not 0.0 <= visual_weight <= 1.0:
         raise ValueError(f"visual_weight {visual_weight} must be in [0, 1]")
 
-    text_qvec = text_embedder.encode_query(query)
-    vis_qvec = vision_embedder.encode_text(query)
-
-    text_rows = _vector_search(tables.segments, "text_embedding", text_qvec, limit * 3, sql_filter)
-    vis_rows = _vector_search(tables.segments, "visual_embedding", vis_qvec, limit * 3, sql_filter)
+    text_weight = 1.0 - visual_weight
+    text_rows: list[dict[str, Any]] = []
+    vis_rows: list[dict[str, Any]] = []
+    if text_weight > 0.0:
+        text_qvec = text_embedder.encode_query(query)
+        text_rows = _vector_search(
+            tables.segments, "text_embedding", text_qvec, limit * 3, sql_filter
+        )
+    if visual_weight > 0.0:
+        vis_qvec = vision_embedder.encode_text(query)
+        vis_rows = _visual_search(tables, vis_qvec, limit * 3, sql_filter)
 
     fused = _normalize_fused_scores(
         _rrf_fuse(
             [text_rows, vis_rows],
-            weights=[1.0 - visual_weight, visual_weight],
+            weights=[text_weight, visual_weight],
             limit=limit,
             labels=("text", "visual"),
         )
     )
     videos = _fetch_video_index(tables, text_rows + vis_rows)
     rows_by_sid: dict[str, dict[str, Any]] = {r["segment_id"]: r for r in text_rows + vis_rows}
+    frame_times = {r["segment_id"]: float(r["keyframe_t_s"]) for r in vis_rows}
     return [
-        _hit_from_row(rows_by_sid[sid], videos=videos, score=score, components=components)
+        _hit_from_row(
+            rows_by_sid[sid],
+            videos=videos,
+            score=score,
+            components=components,
+            frame_t_s=frame_times.get(sid),
+        )
         for sid, score, components in fused
     ]
 
@@ -329,6 +381,7 @@ class IndexStatus:
     fts_text: str
     vec_text: str
     vec_visual: str
+    vec_frames: str = "skipped (no extra frames)"
 
 
 # IVF index training (kmeans + PQ codebook) needs a floor of rows; below this
@@ -337,10 +390,10 @@ class IndexStatus:
 _MIN_VECTOR_INDEX_ROWS = 256
 
 
-def _existing_index_names(segments: Any) -> set[str]:
-    """Names of indexes already present on the segments table."""
+def _existing_index_names(table: Any) -> set[str]:
+    """Names of indexes already present on `table`."""
     try:
-        return {getattr(idx, "name", "") or "" for idx in segments.list_indices()}
+        return {getattr(idx, "name", "") or "" for idx in table.list_indices()}
     except Exception as exc:  # noqa: BLE001 - treat an unreadable index list as "none"
         logger.warning("could not list existing indexes: %s", exc)
         return set()
@@ -370,44 +423,54 @@ def ensure_indexes(tables: store.StoreTables, *, replace: bool = False) -> Index
         fts_status = "exists"
     else:
         try:
-            segments.create_fts_index("text", replace=replace, name=FTS_INDEX_NAME)
+            segments.create_index("text", config=FTS(), replace=replace, name=FTS_INDEX_NAME)
             fts_status = "ok"
         except Exception as exc:  # noqa: BLE001
             fts_status = f"skipped: {exc}"
             logger.warning("FTS index build failed: %s", exc)
 
-    n = segments.count_rows()
-    # IVF_FLAT for small N, IVF_PQ for large; num_partitions = max(2, sqrt(n)).
-    num_partitions = max(2, int(math.sqrt(max(n, 1))))
-    index_type = "IVF_FLAT" if n < 100_000 else "IVF_PQ"
-
-    def _build_vec_index(column: str, index_name: str) -> str:
-        if index_name in existing and not replace:
-            return "exists"
-        if n < _MIN_VECTOR_INDEX_ROWS:
-            return f"skipped (need >= {_MIN_VECTOR_INDEX_ROWS} rows; have {n})"
-        try:
-            segments.create_index(
-                metric="cosine",
-                vector_column_name=column,
-                num_partitions=num_partitions,
-                index_type=index_type,
-                replace=replace,
-                name=index_name,
-            )
-            return "ok"
-        except Exception as exc:  # noqa: BLE001 - residual unexpected failure
-            logger.warning("vector index on %s failed: %s", column, exc)
-            return f"skipped: {exc}"
-
-    vec_text_status = _build_vec_index("text_embedding", TEXT_VEC_INDEX_NAME)
-    vec_visual_status = _build_vec_index("visual_embedding", VISUAL_VEC_INDEX_NAME)
-
-    return IndexStatus(
-        fts_text=fts_status,
-        vec_text=vec_text_status,
-        vec_visual=vec_visual_status,
+    vec_text_status = _ensure_vector_index(
+        segments, "text_embedding", TEXT_VEC_INDEX_NAME, existing, replace=replace
     )
+    vec_visual_status = _ensure_vector_index(
+        segments, "visual_embedding", VISUAL_VEC_INDEX_NAME, existing, replace=replace
+    )
+    status = IndexStatus(
+        fts_text=fts_status, vec_text=vec_text_status, vec_visual=vec_visual_status
+    )
+    if tables.frames.count_rows() > 0:
+        status.vec_frames = _ensure_vector_index(
+            tables.frames,
+            "visual_embedding",
+            FRAMES_VEC_INDEX_NAME,
+            _existing_index_names(tables.frames),
+            replace=replace,
+        )
+    return status
+
+
+def _ensure_vector_index(
+    table: Any, column: str, index_name: str, existing: set[str], *, replace: bool
+) -> str:
+    """Build one vector index if needed and return its status text."""
+    if index_name in existing and not replace:
+        return "exists"
+    n = table.count_rows()
+    if n < _MIN_VECTOR_INDEX_ROWS:
+        return f"skipped (need >= {_MIN_VECTOR_INDEX_ROWS} rows; have {n})"
+    # IVF_FLAT for small N, IVF_PQ for large; num_partitions = max(2, sqrt(n)).
+    num_partitions = max(2, int(math.sqrt(n)))
+    config = (
+        IvfFlat(distance_type="cosine", num_partitions=num_partitions)
+        if n < 100_000
+        else IvfPq(distance_type="cosine", num_partitions=num_partitions)
+    )
+    try:
+        table.create_index(column, config=config, replace=replace, name=index_name)
+        return "ok"
+    except Exception as exc:  # noqa: BLE001 - residual unexpected failure
+        logger.warning("vector index on %s failed: %s", column, exc)
+        return f"skipped: {exc}"
 
 
 # -- info ---------------------------------------------------------------------
@@ -421,19 +484,22 @@ class DBInfo:
     text_embed_model: str | None
     vision_embed_model: str | None
     segment_indexes: list[str]
+    frames: int = 0  # every sampled frame, including each segment's main keyframe
 
 
-def db_info(tables: store.StoreTables, *, db_path: Path | None = None) -> DBInfo:
+def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> DBInfo:
     text_model, vision_model = store.get_embedding_models(tables)
     seg_indices_raw = tables.segments.list_indices()
     seg_indices = [_index_label(i) for i in seg_indices_raw]
+    n_segments = int(tables.segments.count_rows())
     return DBInfo(
         db_path=str(db_path) if db_path else "",
         videos=int(tables.videos.count_rows()),
-        segments=int(tables.segments.count_rows()),
+        segments=n_segments,
         text_embed_model=text_model,
         vision_embed_model=vision_model,
         segment_indexes=seg_indices,
+        frames=n_segments + int(tables.frames.count_rows()),
     )
 
 

@@ -5,8 +5,8 @@ import hashlib
 import numpy as np
 import pytest
 
-from video_lance import embed_text as embed_text_mod
-from video_lance.embed_text import (
+from lance_video import embed_text as embed_text_mod
+from lance_video.embed_text import (
     DEFAULT_E5_TASK,
     TEXT_EMBED_DIM,
     E5Embedder,
@@ -159,3 +159,18 @@ def test_zero_vector_does_not_explode(monkeypatch: pytest.MonkeyPatch) -> None:
     out = emb.encode_passages(["x"])
     assert out.shape == (1, TEXT_EMBED_DIM)
     assert not np.isnan(out).any()
+
+
+def test_1d_model_output_reshaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _OneDST:
+        def encode(self, texts: list[str], *, convert_to_numpy: bool = True) -> np.ndarray:
+            return _pseudo_vec(texts[0], TEXT_EMBED_DIM)
+
+    monkeypatch.setattr(embed_text_mod, "_load_text_model", lambda *_a, **_kw: _OneDST())
+    emb = get_text_embedder(device="cpu")
+    p = emb.encode_passages(["x"])
+    q = emb.encode_query("x")
+    assert p.shape == (1, TEXT_EMBED_DIM)
+    assert q.shape == (TEXT_EMBED_DIM,)
+    assert np.linalg.norm(p[0]) == pytest.approx(1.0, abs=1e-5)
+    assert np.linalg.norm(q) == pytest.approx(1.0, abs=1e-5)

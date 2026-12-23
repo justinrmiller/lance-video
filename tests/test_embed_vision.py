@@ -9,8 +9,8 @@ import pytest
 import torch
 from PIL import Image
 
-from video_lance import embed_vision as embed_vision_mod
-from video_lance.embed_vision import (
+from lance_video import embed_vision as embed_vision_mod
+from lance_video.embed_vision import (
     VISION_EMBED_DIM,
     SigLIPEmbedder,
     get_vision_embedder,
@@ -210,3 +210,88 @@ def test_different_images_produce_different_vectors(monkeypatch: pytest.MonkeyPa
     v_red = emb.encode_image(_solid_image((255, 0, 0)))
     v_blue = emb.encode_image(_solid_image((0, 0, 255)))
     assert not np.allclose(v_red, v_blue)
+
+
+def test_features_to_tensor_variants() -> None:
+    import types
+
+    from lance_video.embed_vision import _features_to_tensor
+
+    raw = torch.ones((2, VISION_EMBED_DIM))
+    assert _features_to_tensor(raw) is raw
+
+    pooled = types.SimpleNamespace(pooler_output=raw)
+    assert _features_to_tensor(pooled) is raw
+
+    hidden = torch.full((2, 4, VISION_EMBED_DIM), 3.0)
+    seq_only = types.SimpleNamespace(pooler_output=None, last_hidden_state=hidden)
+    out = _features_to_tensor(seq_only)
+    assert out.shape == (2, VISION_EMBED_DIM)
+    torch.testing.assert_close(out, torch.full((2, VISION_EMBED_DIM), 3.0))
+
+
+def test_1d_model_outputs_reshaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _OneDSigLIP(_FakeSigLIP):
+        def get_image_features(self, **kwargs: Any) -> torch.Tensor:
+            return _hash_to_vec(b"IMG1D", VISION_EMBED_DIM)
+
+        def get_text_features(self, **kwargs: Any) -> torch.Tensor:
+            return _hash_to_vec(b"TXT1D", VISION_EMBED_DIM)
+
+    monkeypatch.setattr(
+        embed_vision_mod,
+        "_load_vision_model",
+        lambda *_a, **_kw: (_OneDSigLIP(), _FakeProcessor()),
+    )
+    emb = get_vision_embedder(device="cpu")
+    img_out = emb.encode_images([_solid_image((1, 2, 3))])
+    txt_out = emb.encode_text("hello")
+    assert img_out.shape == (1, VISION_EMBED_DIM)
+    assert txt_out.shape == (VISION_EMBED_DIM,)
+    assert np.linalg.norm(img_out[0]) == pytest.approx(1.0, abs=1e-5)
+    assert np.linalg.norm(txt_out) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_encode_images_batches_and_validates_batch_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    instances = _install_fake(monkeypatch)
+    emb = get_vision_embedder(device="cpu")
+    images = [_solid_image((i * 40, 0, 0)) for i in range(5)]
+    out = emb.encode_images(images, batch_size=2)
+    assert out.shape == (5, VISION_EMBED_DIM)
+    assert out.dtype == np.float32
+    np.testing.assert_allclose(np.linalg.norm(out, axis=1), 1.0, atol=1e-5)
+    model, proc = instances[0]
+    assert proc.image_calls == [2, 2, 1]
+    assert model.image_feature_calls == 3
+
+    with pytest.raises(ValueError, match="batch_size"):
+        emb.encode_images(images, batch_size=0)
+
+
+def test_encode_images_respects_cancel_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from lance_video.models import IngestCancelled
+
+    instances = _install_fake(monkeypatch)
+    emb = get_vision_embedder(device="cpu")
+    images = [_solid_image((i * 40, 0, 0)) for i in range(3)]
+    ev = threading.Event()
+    model, _proc = instances[0]
+    orig_get = model.get_image_features
+
+    def _cancel_after_first(**kwargs: Any) -> torch.Tensor:
+        out = orig_get(**kwargs)
+        ev.set()
+        return out
+
+    monkeypatch.setattr(model, "get_image_features", _cancel_after_first)
+    with pytest.raises(IngestCancelled):
+        emb.encode_images(images, batch_size=1, cancel_event=ev)
+    assert model.image_feature_calls == 1
+
+
+def test_encode_text_lowercases_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    instances = _install_fake(monkeypatch)
+    get_vision_embedder(device="cpu").encode_text("A Red CAR")
+    assert instances[0][1].text_calls == [["a red car"]]

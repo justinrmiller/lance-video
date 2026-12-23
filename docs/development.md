@@ -2,7 +2,7 @@
 
 ## Environment
 
-Requires Python **3.12+**, `ffmpeg` + `ffprobe` on `PATH`, and
+Requires Python **3.14+**, `ffmpeg` + `ffprobe` on `PATH`, and
 [uv](https://docs.astral.sh/uv/).
 
 ```bash
@@ -12,13 +12,13 @@ uv sync --all-groups     # install runtime + dev dependencies
 ## Quality gates
 
 ```bash
-uv run pytest                     # unit tests (240 passed, 6 skipped, ~30s)
+uv run pytest                     # unit tests (284 passed, 6 skipped)
 uv run ruff check src tests       # lint
 uv run ruff format --check src tests scripts   # formatting
 uv run ty check                   # static type check (Astral's `ty`)
 ```
 
-Coverage:
+Coverage (CI enforces `--cov-fail-under=90`; current baseline ~96% branch coverage):
 
 ```bash
 uv run pytest --cov                       # terminal report
@@ -28,7 +28,7 @@ uv run pytest --cov --cov-report=html     # writes htmlcov/index.html
 The 6 skipped tests are the opt-in real-model integration suite:
 
 ```bash
-VL_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
+LV_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py -v
 ```
 
 ### pre-commit
@@ -59,7 +59,7 @@ explicitly or wire it as a pre-push hook.
 
 - `from __future__ import annotations` at the top of every module.
 - Type everything; `ty` is the gate (mypy was dropped after `ty` reached parity).
-- Ruff rule set: `E, F, I, UP, B, SIM`, line length 100, target `py312`. The CLI
+- Ruff rule set: `E, F, I, UP, B, SIM`, line length 100, target `py314`. The CLI
   module is exempt from `B008` (Typer's `Option(...)` defaults are the canonical
   pattern).
 - ffmpeg/ffprobe are located with `shutil.which` and invoked via `subprocess`
@@ -97,5 +97,7 @@ explicitly or wire it as a pre-push hook.
   negligible for humans, notable at high QPS.
 - **`video_id` is path-based**, so moving a source file orphans its rows; a
   content-hash scheme is a planned upgrade.
-- **Blob V1** is used because `lancedb`'s `create_table` still pins Lance file
-  format 2.1; Blob V2 is a future upgrade.
+- **Blob V2 auto-promotion.** `lancedb` 0.42+ defaults new tables to Lance file
+  format 2.2 and promotes `lance-encoding:blob=true` columns to adaptive Blob V2
+  (`lance.blob.v2`). Legacy format 2.1 stores remain Blob V1 and
+  `Dataset.take_blobs` reads both.

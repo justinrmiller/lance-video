@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from video_lance.config import SegmentationConfig
-from video_lance.segmenter import compute_segments
+from lance_video.config import SegmentationConfig
+from lance_video.segmenter import compute_segments
 
 
 def test_duration_zero_returns_empty() -> None:
@@ -227,3 +227,40 @@ def test_first_start_and_last_end_not_snapped(make_transcript) -> None:
     segs = compute_segments(60.0, cfg, transcript)
     assert segs[0][0] == 0.0
     assert segs[-1][1] == 60.0
+
+
+@pytest.mark.parametrize(("duration", "segment"), [(0.9, 0.3), (30.3, 10.1)])
+def test_no_float_drift_ghost_tail(duration: float, segment: float) -> None:
+    cfg = SegmentationConfig(segment_seconds=segment, overlap_seconds=0.0, merge_short_tail=False)
+    segs = compute_segments(duration, cfg)
+    assert len(segs) == 3
+    assert segs[-1][1] == duration
+
+
+def test_sentence_snap_ignores_out_of_range_timestamps(make_transcript) -> None:
+    cfg = SegmentationConfig(
+        segment_seconds=10.0,
+        overlap_seconds=0.0,
+        merge_short_tail=False,
+        sentence_snap_tolerance_seconds=5.0,
+    )
+    transcript = make_transcript(
+        [
+            ("before.", -1.0, -0.5),
+            ("zero.", -0.2, 0.0),
+            ("after.", 20.5, 22.0),
+        ]
+    )
+    segs = compute_segments(20.0, cfg, transcript)
+    assert segs == [(0.0, 10.0), (10.0, 20.0)]
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_non_finite_duration_returns_empty(bad: float) -> None:
+    assert compute_segments(bad, SegmentationConfig()) == []
+
+
+@pytest.mark.parametrize("extra", [5e-5, 0.02, 0.09])
+def test_subframe_tail_folded_even_without_merging(extra: float) -> None:
+    cfg = SegmentationConfig(segment_seconds=30.0, merge_short_tail=False)
+    assert compute_segments(60.0 + extra, cfg) == [(0.0, 30.0), (30.0, 60.0 + extra)]
