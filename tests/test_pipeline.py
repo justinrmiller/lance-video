@@ -30,6 +30,7 @@ def ingest_root(tmp_path: Path, fixture_video: Path) -> Path:
 def _build_config(tmp_path: Path, *, segment_seconds: float = 2.0) -> Config:
     return Config(
         segmentation=SegmentationConfig(
+            strategy="fixed",
             segment_seconds=segment_seconds,
             overlap_seconds=0.0,
             merge_short_tail=False,
@@ -128,7 +129,9 @@ def test_reingest_with_different_segment_seconds_replaces(
     tables = store.ensure_tables(db)
 
     cfg2 = Config(
-        segmentation=SegmentationConfig(segment_seconds=2.0, merge_short_tail=False),
+        segmentation=SegmentationConfig(
+            strategy="fixed", segment_seconds=2.0, merge_short_tail=False
+        ),
         frames=FrameSamplingConfig(max_long_edge=128, jpeg_quality=60),
         db_path=db_path,
     )
@@ -143,7 +146,9 @@ def test_reingest_with_different_segment_seconds_replaces(
     )
 
     cfg5 = Config(
-        segmentation=SegmentationConfig(segment_seconds=5.0, merge_short_tail=False),
+        segmentation=SegmentationConfig(
+            strategy="fixed", segment_seconds=5.0, merge_short_tail=False
+        ),
         frames=FrameSamplingConfig(max_long_edge=128, jpeg_quality=60),
         db_path=db_path,
     )

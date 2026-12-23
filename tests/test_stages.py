@@ -3,11 +3,18 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from lance_video import store
-from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
+from lance_video import search, store
+from lance_video.config import (
+    MAX_FRAMES_PER_SEGMENT,
+    Config,
+    FrameSamplingConfig,
+    SegmentationConfig,
+)
 from lance_video.models import Transcript, TranscriptWord
+from lance_video.shots import ShotChange
 from lance_video.stages import (
     DEFAULT_STAGES,
     EmbedTextStage,
@@ -17,16 +24,19 @@ from lance_video.stages import (
     ProbeStage,
     SegmentStage,
     TranscribeStage,
+    WorkingSegment,
     WriteStage,
+    _with_shown_pictures,
 )
 from lance_video.transcribe import map_text_to_window
-from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
+from lance_video.vlm import VLMError
+from tests._fakes import FakeVLM, fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 
 def _build_ctx(tmp_path: Path, fixture_video: Path) -> PipelineContext:
     cfg = Config(
         segmentation=SegmentationConfig(
-            segment_seconds=2.0, overlap_seconds=0.0, merge_short_tail=False
+            strategy="fixed", segment_seconds=2.0, overlap_seconds=0.0, merge_short_tail=False
         ),
         frames=FrameSamplingConfig(max_long_edge=128, jpeg_quality=60),
         db_path=tmp_path / "db",
@@ -298,7 +308,9 @@ def test_probe_idempotency_tolerates_float32_rounding(tmp_path: Path, fixture_vi
     ctx = _build_ctx(tmp_path, fixture_video)
     ctx.cfg = ctx.cfg.model_copy(
         update={
-            "segmentation": SegmentationConfig(segment_seconds=100.3, overlap_seconds=0.0),
+            "segmentation": SegmentationConfig(
+                strategy="fixed", segment_seconds=100.3, overlap_seconds=0.0
+            ),
         }
     )
     upsert_video(
@@ -541,3 +553,115 @@ def test_multiple_frames_per_segment_end_to_end(tmp_path: Path, fixture_video: P
     assert not again.skipped
     assert again.tables.frames.count_rows() == 0
     assert again.tables.segments.count_rows() == 5
+
+
+def _run_all(ctx: PipelineContext) -> PipelineContext:
+    for stage in DEFAULT_STAGES:
+        stage.run(ctx)
+        if ctx.skipped:
+            break
+    return ctx
+
+
+def test_semantic_strategy_end_to_end(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vlm = FakeVLM([0, 1])
+    monkeypatch.setattr("lance_video.stages.LocalVLM", lambda *_: vlm)
+
+    def ingest(cfg: SegmentationConfig) -> PipelineContext:
+        ctx = _build_ctx(tmp_path, fixture_video)
+        ctx.cfg = ctx.cfg.model_copy(update={"segmentation": cfg})
+        return _run_all(ctx)
+
+    vid = store.video_id_for_path(fixture_video)
+    ctx = ingest(SegmentationConfig())
+    assert ctx.meta is not None and ctx.transcript is not None
+    assert ctx.segments[0].start_s == 0.0 and ctx.segments[-1].end_s == ctx.meta.duration_s
+    timeline = store.get_timeline(ctx.tables, vid)
+    assert timeline is not None
+    assert timeline.segment_strategy == "semantic"
+    assert timeline.words == ctx.transcript.words
+    assert timeline.shots == ctx.shots and len(timeline.shots) == 4
+    assert [t.title for t in timeline.topics] == [f"T{i}" for i in range(len(ctx.segments))]
+    # The fixture shows five colors, and each gets a frame wherever the cuts fall.
+    assert sum(1 + len(s.extra_frames) for s in ctx.segments) >= 5
+    hits = search.search_text(ctx.tables, ctx.text_embedder, "anything", limit=5)
+    assert {h.title for h in hits} == {t.title for t in timeline.topics}
+    mind_map = store.get_mind_map(ctx.tables, vid)
+    assert mind_map is not None and mind_map == ctx.mind_map
+    assert mind_map.themes[0].segments == list(range(len(ctx.segments)))
+
+    # Fixed-only options don't matter, so changing one doesn't redo the work.
+    assert ingest(SegmentationConfig(segment_seconds=7.0)).skipped
+    assert not ingest(SegmentationConfig(strategy="fixed", segment_seconds=2.0)).skipped
+    fixed = store.get_timeline(ctx.tables, vid)
+    assert fixed is not None and fixed.topics == []
+    assert store.get_mind_map(ctx.tables, vid) is None
+    store.delete_video(ctx.tables, vid)
+    assert store.get_timeline(ctx.tables, vid) is None
+
+
+def test_failed_mind_map_does_not_lose_the_segments(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fail(*_: object) -> None:
+        raise VLMError("cut off")
+
+    monkeypatch.setattr("lance_video.stages.LocalVLM", lambda *_: FakeVLM([0]))
+    monkeypatch.setattr("lance_video.stages.build_mind_map", _fail)
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ctx.cfg = ctx.cfg.model_copy(update={"segmentation": SegmentationConfig()})
+    _run_all(ctx)
+    assert ctx.tables.segments.count_rows() == len(ctx.segments) > 0
+    assert ctx.tables.mind_maps.count_rows() == 0
+
+
+def test_semantic_fails_before_transcribing_without_a_server(
+    tmp_path: Path, fixture_video: Path
+) -> None:
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ctx.cfg = ctx.cfg.model_copy(
+        update={"segmentation": SegmentationConfig(), "vlm_url": "http://127.0.0.1:9"}
+    )
+    with pytest.raises(VLMError, match="is llama-server or"):
+        ProbeStage().run(ctx)
+
+
+def test_pictures_can_be_left_out(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vlm = FakeVLM([0])
+    monkeypatch.setattr("lance_video.stages.LocalVLM", lambda *_: vlm)
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ctx.cfg = ctx.cfg.model_copy(
+        update={"segmentation": SegmentationConfig(describe_pictures=False)}
+    )
+    for stage in DEFAULT_STAGES[:3]:
+        stage.run(ctx)
+    assert vlm.prompts and not any("pictures from one video" in p for p in vlm.prompts)
+
+
+def test_every_shot_gets_a_frame_up_to_the_cap() -> None:
+    shots = [ShotChange(4.8, 0.4), ShotChange(8.0, 0.4)]
+    # 5.0 already shows the second shot; 4.5 is close to it but a different picture.
+    assert _with_shown_pictures(5.0, [], [4.5, 5.8, 9.0], shots) == [4.5, 9.0]
+
+    shots = [ShotChange(float(t), 0.4) for t in range(3, 100, 3)]
+    times = _with_shown_pictures(50.0, [], [t + 0.5 for t in range(0, 100, 3)], shots)
+    assert len(times) == MAX_FRAMES_PER_SEGMENT - 1
+    assert min(times) < 10 and max(times) > 90
+
+
+def test_long_text_is_embedded_whole(tmp_path: Path, fixture_video: Path) -> None:
+    ctx = _build_ctx(tmp_path, fixture_video)
+    start = "word " * 400
+    ctx.segments = [
+        WorkingSegment(video_id="v", idx=i, start_s=0, end_s=1, keyframe_t_s=0, text=text)
+        for i, text in enumerate([start + "cats", start + "dogs", "short", ""])
+    ]
+    EmbedTextStage().run(ctx)
+    vecs = [s.text_embedding for s in ctx.segments]
+    assert all(v is not None and np.linalg.norm(v) == pytest.approx(1.0) for v in vecs)
+    assert not np.allclose(vecs[0], vecs[1])
+    np.testing.assert_allclose(vecs[2], ctx.text_embedder.encode_passages(["short"])[0], rtol=1e-5)

@@ -9,6 +9,12 @@ from lance_video.models import TranscriptWord
 from tests.fixtures.make_fixture import make_fixture
 
 
+@pytest.fixture(autouse=True)
+def _no_real_model_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never start the real local model, even where one is installed."""
+    monkeypatch.setattr("lance_video.vlm_server.find_model", lambda: None)
+
+
 @pytest.fixture
 def make_transcript():
     def _make(words: Iterable[tuple[str, float, float]]) -> list[TranscriptWord]:

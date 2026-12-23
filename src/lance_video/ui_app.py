@@ -32,7 +32,7 @@ from typing import Any
 import gradio as gr
 from PIL import Image
 
-from lance_video import discovery, pipeline, store
+from lance_video import discovery, mindmap, pipeline, store
 from lance_video import search as search_mod
 from lance_video.config import (
     DEFAULT_INCLUDE,
@@ -40,6 +40,7 @@ from lance_video.config import (
     Config,
     FrameSamplingConfig,
     SegmentationConfig,
+    SegmentStrategy,
 )
 from lance_video.device import resolve_device
 from lance_video.embed_text import (
@@ -54,6 +55,7 @@ from lance_video.embed_vision import (
 )
 from lance_video.models import IngestCancelled
 from lance_video.transcribe import WhisperTranscriber, get_transcriber
+from lance_video.vlm import DEFAULT_VLM_MODEL, DEFAULT_VLM_URL, LocalVLM, VLMError
 
 logger = logging.getLogger(__name__)
 
@@ -135,19 +137,25 @@ def build_context(
 # -- search -------------------------------------------------------------------
 
 
-SEARCH_RESULT_COLUMNS = ["#", "score", "path", "time", "text"]
+SEARCH_RESULT_COLUMNS = ["#", "score", "title", "time", "text", "video"]
+
+
+def segment_details(title: str, summary: str, when: str) -> str:
+    """Markdown shown next to the player for the segment being played."""
+    heading = f"**{title}** · {when}" if title else when
+    return f"{heading}\n\n{summary}" if summary else heading
 
 
 def _result_row(rank: int, hit: search_mod.SearchHit) -> list[Any]:
-    """One results-table row: rank, score, path, time range, text snippet."""
-    path = hit.relative_path or hit.video_id
+    """One results-table row: rank, score, title, time range, text snippet, video name."""
+    video = mindmap.display_name(hit.relative_path or hit.video_id)
     snippet = (hit.text or "").strip().replace("\n", " ")
     if len(snippet) > 90:
         snippet = snippet[:87] + "..."
     when = hit.time_range()
     if hit.frame_t_s is not None:
         when += f" (frame {search_mod.format_timestamp(hit.frame_t_s)})"
-    return [rank, round(hit.score, 3), path, when, snippet]
+    return [rank, round(hit.score, 3), hit.title, when, snippet, video]
 
 
 def run_search(
@@ -161,7 +169,7 @@ def run_search(
 ) -> tuple[list[list[Any]], list[search_mod.SearchHit]]:
     """Execute a search, return `(table_rows, raw_hits)`.
 
-    `table_rows` is a list of `[#, score, path, time, text]` rows for the
+    `table_rows` is a list of `[#, score, title, time, text, video]` rows for the
     results `gr.Dataframe` (columns `SEARCH_RESULT_COLUMNS`). `raw_hits` is a
     parallel list of `SearchHit`s the UI stashes in a `gr.State` so a later row-click
     can resolve the chosen segment back to its LanceDB row.
@@ -270,15 +278,15 @@ def _segment_blob_to_tempfile(
 VIDEOS_COLUMNS = [
     "video_id",
     "relative_path",
+    "segments",
+    "segmented_by",
     "duration_s",
     "fps",
     "width",
     "height",
     "size_mb",
-    "segment_seconds",
-    "segments",
 ]
-SEGMENTS_COLUMNS = ["idx", "start_s", "end_s", "text"]
+SEGMENTS_COLUMNS = ["idx", "time", "length_s", "title", "summary", "text"]
 
 
 @dataclass(frozen=True)
@@ -292,7 +300,7 @@ class VideoSummary:
     width: int
     height: int
     size_mb: float
-    segment_seconds: float
+    segmented_by: str
     segments: int
 
 
@@ -301,8 +309,10 @@ class SegmentSummary:
     """One row of the Segments table; `SEGMENTS_COLUMNS` names these fields."""
 
     idx: int
-    start_s: float
-    end_s: float
+    time: str
+    length_s: int
+    title: str
+    summary: str
     text: str
 
 
@@ -312,6 +322,10 @@ def _table_rows(items: Iterable[Any], columns: list[str]) -> list[list[Any]]:
 
 
 CLIP_LABEL = "Clip"
+NO_MIND_MAP = (
+    "_No mind map yet. Start the local model, then click **Build mind map**. The video must have "
+    "been ingested with `semantic` segmentation._"
+)
 KEYFRAME_LABEL = "Keyframe"
 
 
@@ -339,6 +353,11 @@ def selected_video_id_from_table(videos_data: Any, idx: int) -> str | None:
     return None
 
 
+def _segmented_by(segment_seconds: float) -> str:
+    # Semantic segments have no set length, so ingest stores 0 for them.
+    return f"fixed, {segment_seconds:g} s" if segment_seconds > 0 else "semantic"
+
+
 def list_videos(tables: store.StoreTables) -> list[VideoSummary]:
     """All rows from the `videos` table, augmented with each video's segment
     count. Used by the Database tab's top dataframe."""
@@ -359,7 +378,7 @@ def list_videos(tables: store.StoreTables) -> list[VideoSummary]:
                 width=int(r.get("width") or 0),
                 height=int(r.get("height") or 0),
                 size_mb=round(size_bytes / (1024 * 1024), 2),
-                segment_seconds=round(float(r.get("segment_seconds") or 0.0), 2),
+                segmented_by=_segmented_by(float(r.get("segment_seconds") or 0.0)),
                 segments=n_segs,
             )
         )
@@ -374,15 +393,22 @@ def list_segments_for_video(
     """Lightweight segment rows for the Database tab's drill-down dataframe.
     Embeddings and blob descriptors are intentionally dropped."""
     rows = store.get_segments_for_video(tables, video_id)
-    return [
-        SegmentSummary(
-            idx=int(r["idx"]),
-            start_s=round(float(r["start_s"]), 2),
-            end_s=round(float(r["end_s"]), 2),
-            text=(str(r.get("text") or "")[:160]),
+    topics = store.get_topics(tables, [video_id]).get(video_id, [])
+    out: list[SegmentSummary] = []
+    for r in sorted(rows, key=lambda r: int(r["idx"])):
+        idx, start_s, end_s = int(r["idx"]), float(r["start_s"]), float(r["end_s"])
+        topic = topics[idx] if idx < len(topics) else store.Topic("", "")
+        out.append(
+            SegmentSummary(
+                idx=idx,
+                time=search_mod.format_time_range(start_s, end_s),
+                length_s=round(end_s - start_s),
+                title=topic.title,
+                summary=topic.summary,
+                text=str(r.get("text") or "")[:160],
+            )
         )
-        for r in sorted(rows, key=lambda r: int(r["idx"]))
-    ]
+    return out
 
 
 @cache
@@ -478,7 +504,16 @@ def guide_markdown() -> str:
         "- **SQL filter**: Optional LanceDB `WHERE` clause applied before ranking, such as "
         "`start_s >= 60` or `idx >= 3`.\n"
         "- **Results & playback**: Matching clips appear in the table below the video player. "
-        "Click any row to read that segment's MP4 clip out of LanceDB and play it above.\n\n"
+        "Click any row to play that segment's stored clip, with its title and summary underneath "
+        "if it was cut by `semantic`.\n\n"
+        "---\n\n"
+        "### Mind map\n"
+        "See what a whole video is about. The video sits in the middle, its main themes branch "
+        "off it, and each theme leads to the parts about it, even when they are far apart.\n\n"
+        "- Click a **part** to play its clip and read its summary, or a **theme** to read what "
+        "the video says about it.\n"
+        "- `semantic` ingests make the map automatically. **Build mind map** makes or remakes it "
+        "using the model server set in the **Ingest** tab.\n\n"
         "---\n\n"
         "### Ingest\n"
         "Index a folder of videos (or a single file) straight from the browser.\n\n"
@@ -489,7 +524,14 @@ def guide_markdown() -> str:
         "- **Discover**: Previews matching files and sizes without probing or modifying the "
         "database.\n"
         "- **Segmentation**:\n"
-        "  - `segment_seconds` — length of each clip window.\n"
+        "  - `segment_by` — `semantic` has a local model (such as Qwen 4) cut where the subject "
+        "or scene changes, however long that takes, and title each part. It uses "
+        "the model server at `vlm_url`, and starts `llama-server` if none is running and a "
+        "Qwen 4 model is on this machine. `fixed` cuts at equal "
+        "lengths and needs no model; all the options below apply only to `fixed`.\n"
+        "  - `describe_pictures` — for `semantic`: the model also looks at each shot. Slower, "
+        "but films need it.\n"
+        "  - `segment_seconds` — clip length.\n"
         "  - `overlap_seconds` — how much neighboring clips overlap (must be smaller than "
         "`segment_seconds`).\n"
         "  - `merge_short_tail` / `min_tail_seconds` — folds a short trailing clip into the "
@@ -516,10 +558,11 @@ def guide_markdown() -> str:
         "manually.\n"
         "- **Rebuild indexes**: Drops and rebuilds the full-text index on `text`, plus IVF "
         "vector indexes on both embedding columns once the store has at least 256 segments.\n"
-        "- **Videos table**: Click any video row to load its keyframes and segments below.\n"
-        "- **Keyframes & Segments table**: Click a frame or a segment row to play that "
-        "segment's stored clip next to its full keyframe. The table shows transcript snippets "
-        "(first 160 characters).\n"
+        "- **Videos table**: Click any video row to load its segments and keyframes below. "
+        "`segmented_by` shows how it was cut.\n"
+        "- **Segments & Keyframes**: The segments are listed in order with their titles and "
+        "summaries, like chapters. Click a segment row or a frame to play that segment's "
+        "stored clip next to its full keyframe.\n"
         "- **Danger zone**: Permanently deletes the selected video and all of its segments "
         "once you tick the confirmation checkbox and click **Delete selected video**.\n\n"
         "---\n\n"
@@ -627,6 +670,10 @@ def discover_for_table(
 
 def _build_ingest_config(
     *,
+    segment_by: SegmentStrategy = "semantic",
+    describe_pictures: bool = True,
+    vlm_url: str = DEFAULT_VLM_URL,
+    vlm_model: str = DEFAULT_VLM_MODEL,
     segment_seconds: float,
     overlap_seconds: float,
     merge_short_tail: bool,
@@ -645,6 +692,8 @@ def _build_ingest_config(
 ) -> Config:
     return Config(
         segmentation=SegmentationConfig(
+            strategy=segment_by,
+            describe_pictures=describe_pictures,
             segment_seconds=segment_seconds,
             overlap_seconds=overlap_seconds,
             merge_short_tail=merge_short_tail,
@@ -660,6 +709,8 @@ def _build_ingest_config(
         whisper_model=whisper_model,
         text_embed_model=text_model,
         vision_embed_model=vision_model,
+        vlm_url=vlm_url,
+        vlm_model=vlm_model,
         device=device,
         include=include,
         exclude=exclude,
@@ -670,6 +721,10 @@ def run_ingest_streaming(
     ctx: AppContext,
     root: Path,
     *,
+    segment_by: SegmentStrategy = "semantic",
+    describe_pictures: bool = True,
+    vlm_url: str = DEFAULT_VLM_URL,
+    vlm_model: str = DEFAULT_VLM_MODEL,
     segment_seconds: float = 30.0,
     overlap_seconds: float = 0.0,
     merge_short_tail: bool = True,
@@ -710,6 +765,10 @@ def run_ingest_streaming(
 
     try:
         cfg = _build_ingest_config(
+            segment_by=segment_by,
+            describe_pictures=describe_pictures,
+            vlm_url=vlm_url,
+            vlm_model=vlm_model,
             segment_seconds=segment_seconds,
             overlap_seconds=overlap_seconds,
             merge_short_tail=merge_short_tail,
@@ -754,7 +813,8 @@ def run_ingest_streaming(
     t_batch = time.perf_counter()
     log: list[str] = [
         f"discovered {len(paths)} video(s) under {root}",
-        f"config: segment={cfg.segmentation.segment_seconds}s "
+        f"config: segment_by={cfg.segmentation.strategy} vlm={cfg.vlm_url} "
+        f"segment={cfg.segmentation.segment_seconds}s "
         f"overlap={cfg.segmentation.overlap_seconds}s "
         f"merge_short_tail={cfg.segmentation.merge_short_tail} "
         f"(min_tail={cfg.segmentation.min_tail_seconds}s) "
@@ -894,13 +954,17 @@ def build_app(ctx: AppContext) -> Any:
     def _on_select(
         raw_hits: list[search_mod.SearchHit] | None,
         evt: gr.SelectData,
-    ) -> str | None:
+    ) -> tuple[str | None, str]:
         idx: Any = evt.index if evt is not None else None
         if isinstance(idx, (list, tuple)) and idx:
             idx = idx[0]
-        if not isinstance(idx, int):
-            return None
-        return play_clip(ctx, raw_hits or [], idx)
+        hits = raw_hits or []
+        if not isinstance(idx, int) or not 0 <= idx < len(hits):
+            return None, ""
+        hit = hits[idx]
+        return play_clip(ctx, hits, idx), segment_details(
+            hit.title, hit.summary, f"{hit.time_range()} · {hit.relative_path}"
+        )
 
     # -- Database tab callbacks --
     def _on_video_select(
@@ -908,7 +972,7 @@ def build_app(ctx: AppContext) -> Any:
         evt: gr.SelectData,
     ) -> tuple[Any, ...]:
         """Resolve a click on the videos dataframe to (selected video_id,
-        segment rows, keyframe gallery, gallery frames, clip, keyframe).
+        segment rows, keyframe gallery, gallery frames, clip, keyframe, details).
         The players are cleared until a segment is picked."""
         idx: Any = evt.index if evt is not None else None
         if isinstance(idx, (list, tuple)) and idx:
@@ -923,38 +987,101 @@ def build_app(ctx: AppContext) -> Any:
         return vid, segment_rows, gallery, frames, *_empty_drilldown()[3:]
 
     def _empty_drilldown() -> tuple[Any, ...]:
-        """Cleared (segments, gallery, gallery frames, clip, keyframe)."""
+        """Cleared (segments, gallery, gallery frames, clip, keyframe, details)."""
         return (
             [],
             gr.update(value=[], selected_index=None),
             [],
             gr.update(value=None, label=CLIP_LABEL),
             gr.update(value=None, label=KEYFRAME_LABEL),
+            "",
         )
 
-    def _show_segment(segment_id: str, frame_path: str | None = None) -> tuple[Any, Any]:
+    def _show_segment(segment_id: str, frame_path: str | None = None) -> tuple[Any, Any, Any]:
         media = segment_media(ctx.tables, segment_id)
-        n = int(segment_id.rpartition(":")[2])
+        video_id, _, number = segment_id.rpartition(":")
+        n = int(number)
+        details = next(
+            (
+                segment_details(s.title, s.summary, s.time)
+                for s in list_segments_for_video(ctx.tables, video_id)
+                if s.idx == n
+            ),
+            "",
+        )
         return (
             gr.update(value=media.clip_path, label=f"{CLIP_LABEL} · segment #{n}"),
             gr.update(
                 value=frame_path or media.keyframe_path, label=f"{KEYFRAME_LABEL} · segment #{n}"
             ),
+            details,
         )
 
-    def _on_frame_select(frames: list[GalleryFrame] | None, evt: gr.SelectData) -> tuple[Any, Any]:
+    # -- Mind map tab callbacks --
+    def _video_choices() -> list[tuple[str, str]]:
+        return [(v.name, v.video_id) for v in store.list_video_names(ctx.tables)]
+
+    def _show_map(video_id: str | None) -> tuple[Any, ...]:
+        """(map, summary, clip, details) for a video, drawn if it has a map."""
+        cleared = (gr.update(value=None, label=CLIP_LABEL), "")
+        if not video_id:
+            return "", "", *cleared
+        mind_map = store.get_mind_map(ctx.tables, video_id)
+        if mind_map is None:
+            return "", NO_MIND_MAP, *cleared
+        names = {i: name for name, i in _video_choices()}
+        name = mindmap.display_name(names.get(video_id, video_id))
+        branches = mindmap.video_branches(ctx.tables, video_id)
+        return mindmap.render_mind_map(name, mind_map, branches), mind_map.summary, *cleared
+
+    def _on_map_tab(video_id: str | None) -> tuple[Any, ...]:
+        choices = _video_choices()
+        ids = [i for _, i in choices]
+        chosen = video_id if video_id in ids else (ids[0] if ids else None)
+        return gr.update(choices=choices, value=chosen), *_show_map(chosen)
+
+    def _on_build_map(video_id: str | None, url: str, model: str) -> tuple[Any, ...]:
+        if not video_id:
+            raise gr.Error("Choose a video first.")
+        try:
+            vlm = LocalVLM(
+                (url or "").strip() or DEFAULT_VLM_URL, (model or "").strip() or DEFAULT_VLM_MODEL
+            )
+            mindmap.ensure_mind_map(ctx.tables, vlm, video_id, rebuild=True)
+        except (VLMError, ValueError) as exc:
+            raise gr.Error(str(exc)) from exc
+        return _show_map(video_id)
+
+    def _on_map_pick(video_id: str | None, evt: gr.EventData) -> tuple[Any, Any]:
+        """Play the clicked part, or describe the clicked theme."""
+        kind, number = getattr(evt, "kind", None), getattr(evt, "number", None)
+        if not video_id or not isinstance(number, int) or number < 0:
+            return gr.update(), gr.update()
+        if kind == "part":
+            clip, _, details = _show_segment(store.segment_id_for(video_id, number))
+            return clip, details
+        mind_map = store.get_mind_map(ctx.tables, video_id)
+        if kind != "theme" or mind_map is None or number >= len(mind_map.themes):
+            return gr.update(), gr.update()
+        theme = mind_map.themes[number]
+        parts = "1 part" if len(theme.segments) == 1 else f"{len(theme.segments)} parts"
+        return gr.update(), segment_details(theme.title, theme.summary, parts)
+
+    def _on_frame_select(
+        frames: list[GalleryFrame] | None, evt: gr.SelectData
+    ) -> tuple[Any, Any, Any]:
         idx: Any = evt.index
         if not isinstance(idx, int) or not 0 <= idx < len(frames or []):
-            return gr.update(), gr.update()
+            return gr.update(), gr.update(), gr.update()
         frame = (frames or [])[idx]
         return _show_segment(frame.segment_id, frame.path)
 
-    def _on_segment_select(video_id: str, evt: gr.SelectData) -> tuple[Any, Any]:
+    def _on_segment_select(video_id: str, evt: gr.SelectData) -> tuple[Any, Any, Any]:
         # Use the clicked row's own `idx` cell, not its position, so the right
         # segment plays even after the user re-sorts the table.
         row: Any = evt.row_value
         if not video_id or not row or row[0] in (None, ""):
-            return gr.update(), gr.update()
+            return gr.update(), gr.update(), gr.update()
         return _show_segment(store.segment_id_for(video_id, int(row[0])))
 
     def _on_refresh_db() -> tuple[Any, ...]:
@@ -969,7 +1096,7 @@ def build_app(ctx: AppContext) -> Any:
         videos_df = _table_rows(rows, VIDEOS_COLUMNS)
         if status.startswith("deleted "):
             return status, False, stats, videos_df, "", *_empty_drilldown()
-        return status, confirm, stats, videos_df, *(gr.update() for _ in range(6))
+        return status, confirm, stats, videos_df, *(gr.update() for _ in range(7))
 
     def _on_rebuild_indexes() -> tuple[str, str]:
         return (
@@ -995,6 +1122,10 @@ def build_app(ctx: AppContext) -> Any:
         root: str,
         include: str,
         exclude: str,
+        segment_by: SegmentStrategy,
+        describe_pictures: bool,
+        vlm_url: str,
+        vlm_model: str,
         segment_seconds: float,
         overlap_seconds: float,
         merge_short_tail: bool,
@@ -1022,6 +1153,10 @@ def build_app(ctx: AppContext) -> Any:
             for update in run_ingest_streaming(
                 ctx,
                 Path(root_str),
+                segment_by=segment_by,
+                describe_pictures=describe_pictures,
+                vlm_url=(vlm_url or "").strip() or DEFAULT_VLM_URL,
+                vlm_model=(vlm_model or "").strip() or DEFAULT_VLM_MODEL,
                 segment_seconds=segment_seconds,
                 overlap_seconds=overlap_seconds,
                 merge_short_tail=merge_short_tail,
@@ -1106,8 +1241,10 @@ def build_app(ctx: AppContext) -> Any:
                             height=320,
                             autoplay=True,
                         )
+                        clip_details = gr.Markdown()
                         results_table = gr.Dataframe(
                             headers=SEARCH_RESULT_COLUMNS,
+                            column_widths=["6%", "11%", "26%", "16%", "21%", "20%"],
                             label="Results · click a row to play the clip",
                             interactive=False,
                             wrap=True,
@@ -1142,8 +1279,34 @@ def build_app(ctx: AppContext) -> Any:
                 results_table.select(
                     fn=_on_select,
                     inputs=[raw_hits_state],
-                    outputs=[video],
+                    outputs=[video, clip_details],
                 )
+
+            # ========================== MIND MAP ==========================
+            with gr.Tab("Mind map") as map_tab:
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=3):
+                        map_video = gr.Dropdown(
+                            choices=_video_choices(), value=None, label="Video", interactive=True
+                        )
+                        map_summary = gr.Markdown()
+                        map_build_btn = gr.Button("Build mind map", size="sm")
+                    with gr.Column(scale=2):
+                        map_clip = gr.Video(
+                            label=CLIP_LABEL, height=260, autoplay=True, interactive=False
+                        )
+                        # Room for the text, so the map below stays put when it appears.
+                        map_details = gr.Markdown(min_height=110)
+                map_html = gr.HTML(
+                    css_template=mindmap.MIND_MAP_CSS,
+                    js_on_load=mindmap.MIND_MAP_JS,
+                )
+                map_outputs = [map_html, map_summary, map_clip, map_details]
+                map_tab.select(
+                    fn=_on_map_tab, inputs=[map_video], outputs=[map_video, *map_outputs]
+                )
+                map_video.input(fn=_show_map, inputs=[map_video], outputs=map_outputs)
+                map_html.click(fn=_on_map_pick, inputs=[map_video], outputs=[map_clip, map_details])
 
             # =========================== INGEST ===========================
             with gr.Tab("Ingest"):
@@ -1176,6 +1339,22 @@ def build_app(ctx: AppContext) -> Any:
                 )
 
                 with gr.Accordion("Segmentation", open=True):
+                    segment_by_in = gr.Radio(
+                        ["semantic", "fixed"],
+                        value="semantic",
+                        label="segment_by",
+                        info="semantic = a local model cuts where the subject or scene changes · "
+                        "fixed = equal lengths",
+                    )
+                    with gr.Row():
+                        describe_pictures_in = gr.Checkbox(
+                            value=True, label="describe_pictures (semantic)"
+                        )
+                        vlm_url_in = gr.Textbox(value=DEFAULT_VLM_URL, label="vlm_url (semantic)")
+                        vlm_model_in = gr.Textbox(
+                            value=DEFAULT_VLM_MODEL, label="vlm_model (mlx-vlm only)"
+                        )
+                    gr.Markdown("The options below apply only to `fixed`.")
                     with gr.Row():
                         segment_seconds_in = gr.Slider(
                             1.0, 120.0, value=30.0, step=1.0, label="segment_seconds"
@@ -1238,6 +1417,10 @@ def build_app(ctx: AppContext) -> Any:
                         ingest_root,
                         include_in,
                         exclude_in,
+                        segment_by_in,
+                        describe_pictures_in,
+                        vlm_url_in,
+                        vlm_model_in,
                         segment_seconds_in,
                         overlap_seconds_in,
                         merge_short_tail_in,
@@ -1274,6 +1457,7 @@ def build_app(ctx: AppContext) -> Any:
                     label="Videos · click a row to drill in",
                     interactive=False,
                     wrap=True,
+                    column_widths=["16%", "26%", "9%", "11%", "10%", "7%", "7%", "7%", "7%"],
                 )
                 selected_vid = gr.Textbox(label="Selected video_id", interactive=False)
                 with gr.Row():
@@ -1281,6 +1465,14 @@ def build_app(ctx: AppContext) -> Any:
                         label=CLIP_LABEL, height=320, autoplay=True, interactive=False
                     )
                     db_keyframe = gr.Image(label=KEYFRAME_LABEL, height=320, interactive=False)
+                db_details = gr.Markdown()
+                segments_table = gr.Dataframe(
+                    headers=SEGMENTS_COLUMNS,
+                    column_widths=["5%", "14%", "8%", "22%", "31%", "20%"],
+                    label="Segments in order · click a row to play its clip",
+                    interactive=False,
+                    wrap=True,
+                )
                 keyframes_gallery = gr.Gallery(
                     label="Keyframes · click a frame to play its clip",
                     columns=6,
@@ -1290,12 +1482,6 @@ def build_app(ctx: AppContext) -> Any:
                     interactive=False,
                 )
                 gallery_frames = gr.State([])
-                segments_table = gr.Dataframe(
-                    headers=SEGMENTS_COLUMNS,
-                    label="Segments for selected video · click a row to play its clip",
-                    interactive=False,
-                    wrap=True,
-                )
 
                 with gr.Accordion("Danger zone", open=False):
                     confirm_delete = gr.Checkbox(
@@ -1315,6 +1501,7 @@ def build_app(ctx: AppContext) -> Any:
                     gallery_frames,
                     db_clip,
                     db_keyframe,
+                    db_details,
                 ]
                 database_tab.select(
                     fn=_on_refresh_db,
@@ -1332,12 +1519,12 @@ def build_app(ctx: AppContext) -> Any:
                 keyframes_gallery.select(
                     fn=_on_frame_select,
                     inputs=[gallery_frames],
-                    outputs=[db_clip, db_keyframe],
+                    outputs=[db_clip, db_keyframe, db_details],
                 )
                 segments_table.select(
                     fn=_on_segment_select,
                     inputs=[selected_vid],
-                    outputs=[db_clip, db_keyframe],
+                    outputs=[db_clip, db_keyframe, db_details],
                 )
                 delete_btn.click(
                     fn=_on_delete_video,
@@ -1354,6 +1541,13 @@ def build_app(ctx: AppContext) -> Any:
                     fn=_on_rebuild_indexes,
                     outputs=[reindex_status, stats_md],
                 )
+
+            # Defined after the Ingest tab, whose model server settings it uses.
+            map_build_btn.click(
+                fn=_on_build_map,
+                inputs=[map_video, vlm_url_in, vlm_model_in],
+                outputs=map_outputs,
+            )
 
             # =========================== GUIDE ============================
             with gr.Tab("Guide"):

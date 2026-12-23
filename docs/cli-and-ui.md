@@ -11,17 +11,21 @@ The entry point is `lance-video` (Typer app in `cli.py`); run any command with
 Index a directory (or a single video) into the store.
 
 ```bash
-uv run lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db
+uv run lance-video ingest ./videos --db-path ./lance-video.db
 ```
 
 | Flag | Default | Notes |
 |---|---|---|
 | `PATH` (arg) | — | Directory to walk, or a single video (must exist). |
-| `--segment-seconds`, `-s` | `30.0` | Window length. |
-| `--overlap-seconds`, `-o` | `0.0` | Adjacent-window overlap; must be `< segment_seconds`. |
-| `--merge-short-tail / --no-merge-short-tail` | on | Fold a too-short final window into the previous one. |
-| `--min-tail-seconds` | `5.0` | Threshold for the tail merge. |
-| `--sentence-snap-tolerance` | `0.0` | Snap window edges to sentence ends within this many seconds (`0` = off). |
+| `--segment-by` | `semantic` | `semantic` has a local model cut where the subject or scene changes and title each part; `fixed` cuts at equal intervals. |
+| `--describe-pictures/--no-describe-pictures` | on | `semantic` only. The model also looks at each shot. Slower, but films need it. |
+| `--vlm-url` | `http://127.0.0.1:8080` | `llama-server` or `mlx_vlm.server`, needed for `semantic`. If none is running, `llama-server` is started when it and a Qwen 4 GGUF are on this machine (`LV_VLM_GGUF` picks another file). |
+| `--vlm-model` | `default` | Model name. Only `mlx_vlm.server` needs it. |
+| `--segment-seconds`, `-s` | `30.0` | `fixed` only. Segment length. |
+| `--overlap-seconds`, `-o` | `0.0` | `fixed` only. Adjacent-window overlap; must be `< segment_seconds`. |
+| `--merge-short-tail / --no-merge-short-tail` | on | `fixed` only. Fold a too-short final window into the previous one. |
+| `--min-tail-seconds` | `5.0` | `fixed` only. Threshold for the tail merge. |
+| `--sentence-snap-tolerance` | `0.0` | `fixed` only. Snap window edges to sentence ends within this many seconds (`0` = off). |
 | `--frame-position` | `0.5` | Keyframe position within a window (`0`=start, `1`=end); clamped. |
 | `--frames-per-segment` | `1` | Frames stored and visually indexed per segment (1–12). Above 1 they are spread evenly and the main keyframe is the one nearest `--frame-position`. Changing it re-ingests. |
 | `--frame-jpeg-quality` | `85` | Keyframe JPEG quality. |
@@ -75,6 +79,19 @@ index on the `segments` table. Accepts local paths (must exist) or `s3://…` UR
 Drops and rebuilds the FTS + vector indexes (`ensure_indexes(replace=True)`).
 Accepts local paths (must exist) or `s3://…` URIs.
 
+### `mindmap`
+
+Prints each video's mind map as an outline: a summary of the whole video, its main
+themes, and the parts in each. Maps are made during `semantic` ingests; for videos
+without one this builds and stores it, which needs the model server.
+
+| Flag | Default | Notes |
+|---|---|---|
+| `NAME` (arg) | every video | Part of a video's path. |
+| `--rebuild` | off | Build again even if one is stored. |
+| `--vlm-url` / `--vlm-model` | as for `ingest` | The model server. |
+| `--db-path` | `./lance-video.db` | Must exist. |
+
 ### `ui`
 
 Launches the Gradio app.
@@ -104,12 +121,23 @@ and unit-tested without Gradio (`tests/test_ui_app.py`).
 - **Query** textbox, **Mode** radio (`text` / `visual` / `multi`), **Limit** and
   **Visual weight** sliders, an optional **Query image** upload, and an optional
   **SQL filter**.
-- Results render as a **table** (`gr.Dataframe`, columns `# · score · path ·
-  time · text`) **below** the video player. `run_search` returns `(table_rows,
+- Results render as a **table** (`gr.Dataframe`, columns `# · score · title ·
+  time · text · video`) **below** the video player. `run_search` returns `(table_rows,
   raw_hits)`; the raw hits (`SearchHit`s) are stashed in a `gr.State`.
 - **Click a row** → `results_table.select` → `_on_select` resolves the row index
   against the stashed hits and `play_clip` streams that segment's `clip_bytes`
-  into the `gr.Video` player above the table.
+  into the `gr.Video` player above the table, with the segment's title and summary.
+
+### Mind map tab
+Shows what a whole video is about: a summary, then the video in the middle of a map
+with its themes around it and the parts about each theme outside them. Clicking a
+part (or pressing Enter on it) plays its clip and shows its summary; clicking a theme
+shows what the video says about it. **Build mind map** makes or remakes the map with
+the model server set in the Ingest tab.
+
+`mindmap.build_mind_map` has the model group the numbered parts and then makes sure
+each is used exactly once. `mindmap.render_mind_map` draws the SVG, and `MIND_MAP_JS`
+reports clicks through `gr.HTML`.
 
 ### Ingest tab
 Runs the full pipeline from the browser. Point at a directory (or single file;
@@ -123,14 +151,15 @@ transcriber loads lazily on first run; the search embedders load at app start.
 
 ### Database tab
 Auto-refreshes when you switch to it. Shows stats markdown (counts, embedding
-models, indexes); a videos dataframe (click a row to load that video's keyframe
-gallery and segments table); a clip player and full keyframe side by side (click
+models, indexes); a videos dataframe (click a row to load that video's segments
+and keyframe gallery; `segmented_by` shows how it was cut); the segments in order
+with their titles and summaries, like chapters; a clip player and full keyframe side by side (click
 a gallery frame or a segment row to fill both from the stored blobs); a **Rebuild indexes** button (updates stats); and a collapsed "Danger zone" that
 deletes the selected video and its segments behind an "I understand" checkbox.
 
 ### Guide tab
-An in-app reference explaining how the **Search**, **Ingest**, **Database**, and
-**Guide** tabs work and what each control does.
+An in-app reference explaining how the **Search**, **Mind map**, **Ingest**,
+**Database**, and **Guide** tabs work and what each control does.
 
 > Note: the model identifiers used by the UI Ingest tab come from `ctx` (resolved
 > from the store's `_metadata` or the defaults), so ingesting through the UI

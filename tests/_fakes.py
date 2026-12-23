@@ -10,17 +10,21 @@ stubbed.
 from __future__ import annotations
 
 import hashlib
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import torch
 from PIL import Image
+from pydantic import BaseModel
 
 from lance_video.embed_text import E5Embedder
 from lance_video.embed_vision import SigLIPEmbedder
 from lance_video.schema import TEXT_EMBED_DIM, VISION_EMBED_DIM
 from lance_video.transcribe import WhisperTranscriber
+from lance_video.vlm import LocalVLM
 
 
 def _pseudo_text_vec(text: str) -> np.ndarray:
@@ -144,3 +148,40 @@ class _FakeWhisperModel:
 
 def fake_transcriber() -> WhisperTranscriber:
     return WhisperTranscriber("fake-whisper", "cpu", "default", _FakeWhisperModel())
+
+
+class FakeVLM(LocalVLM):
+    """Starts a part at each moment in `cuts`, puts all parts of a mind map in one theme,
+    and records every prompt it is sent."""
+
+    def __init__(self, cuts: Sequence[int]) -> None:
+        super().__init__()
+        object.__setattr__(self, "cuts", list(cuts))
+        object.__setattr__(self, "prompts", [])
+
+    cuts: list[int]
+    prompts: list[str]
+
+    def check(self, check_cancelled: Callable[[], None] = lambda: None) -> None:
+        pass
+
+    def ask[T: BaseModel](
+        self,
+        prompt: str,
+        schema: type[T],
+        *,
+        images: Sequence[bytes] = (),
+        max_tokens: int = 1024,
+        attempts: int = 2,
+    ) -> T:
+        self.prompts.append(prompt)
+        if images:
+            return schema.model_validate({"descriptions": [f"picture {len(i)}" for i in images]})
+        sent = [int(n) for n in re.findall(r"^\[(\d+)\]", prompt, re.MULTILINE)]
+        if "themes" in schema.model_fields:
+            theme = {"title": "Everything", "summary": "All of it.", "parts": sent}
+            return schema.model_validate({"summary": "A video.", "themes": [theme]})
+        chosen = [c for c in self.cuts if c in sent] or sent[:1]
+        return schema.model_validate(
+            {"parts": [{"title": f"T{c}", "summary": f"S{c}", "first_moment": c} for c in chosen]}
+        )

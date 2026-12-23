@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -10,18 +10,24 @@ from typing import Any
 import lancedb
 import pyarrow as pa
 
+from lance_video.models import TranscriptWord
 from lance_video.schema import (
     FRAMES_TABLE,
     METADATA_TABLE,
+    MIND_MAPS_TABLE,
     SEGMENTS_TABLE,
     TEXT_EMBED_DIM,
+    TIMELINES_TABLE,
     VIDEOS_TABLE,
     VISION_EMBED_DIM,
     frames_schema,
     metadata_schema,
+    mind_maps_schema,
     segments_schema,
+    timelines_schema,
     videos_schema,
 )
+from lance_video.shots import ShotChange
 
 # -- ids ----------------------------------------------------------------------
 
@@ -161,6 +167,52 @@ class FrameRow:
 
 
 @dataclass(frozen=True)
+class Topic:
+    """What a segment is about."""
+
+    title: str
+    summary: str
+
+
+@dataclass(frozen=True)
+class Timeline:
+    """A video's word timings and shot changes, and how it was segmented.
+
+    `topics` has one entry per segment in `idx` order, or none for fixed segments.
+    """
+
+    video_id: str
+    segment_strategy: str
+    words: list[TranscriptWord]
+    shots: list[ShotChange]
+    topics: list[Topic]
+
+
+@dataclass(frozen=True)
+class VideoName:
+    video_id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Theme:
+    """A main subject of a video and the `idx` of each segment about it."""
+
+    title: str
+    summary: str
+    segments: list[int]
+
+
+@dataclass(frozen=True)
+class MindMap:
+    """What a whole video is about. Every segment belongs to exactly one theme."""
+
+    video_id: str
+    summary: str
+    themes: list[Theme]
+
+
+@dataclass(frozen=True)
 class VideoKeyframe:
     """One stored frame's JPEG plus the timing needed to label it."""
 
@@ -181,6 +233,8 @@ class StoreTables:
     videos: lancedb.table.Table
     segments: lancedb.table.Table
     frames: lancedb.table.Table
+    timelines: lancedb.table.Table
+    mind_maps: lancedb.table.Table
     metadata: lancedb.table.Table
 
 
@@ -230,8 +284,18 @@ def ensure_tables(db: lancedb.DBConnection) -> StoreTables:
     videos = _open_or_create(db, VIDEOS_TABLE, videos_schema)
     segments = _open_or_create(db, SEGMENTS_TABLE, segments_schema)
     frames = _open_or_create(db, FRAMES_TABLE, frames_schema)
+    timelines = _open_or_create(db, TIMELINES_TABLE, timelines_schema)
+    mind_maps = _open_or_create(db, MIND_MAPS_TABLE, mind_maps_schema)
     metadata = _open_or_create(db, METADATA_TABLE, metadata_schema)
-    return StoreTables(db=db, videos=videos, segments=segments, frames=frames, metadata=metadata)
+    return StoreTables(
+        db=db,
+        videos=videos,
+        segments=segments,
+        frames=frames,
+        timelines=timelines,
+        mind_maps=mind_maps,
+        metadata=metadata,
+    )
 
 
 # -- video upsert -------------------------------------------------------------
@@ -259,11 +323,13 @@ def upsert_video(tables: StoreTables, row: VideoRow) -> None:
 
 
 def delete_video(tables: StoreTables, video_id: str) -> None:
-    """Remove the video row, its segments, and their extra frames."""
+    """Remove the video row, its segments, their extra frames, its timeline and mind map."""
     escaped = _escape_sql_str(video_id)
     tables.videos.delete(f"video_id = '{escaped}'")
     tables.segments.delete(f"video_id = '{escaped}'")
     tables.frames.delete(f"video_id = '{escaped}'")
+    tables.timelines.delete(f"video_id = '{escaped}'")
+    tables.mind_maps.delete(f"video_id = '{escaped}'")
 
 
 # -- segment upsert -----------------------------------------------------------
@@ -301,6 +367,72 @@ def upsert_frames(tables: StoreTables, rows: Iterable[FrameRow]) -> int:
     return len(rows)
 
 
+def upsert_timeline(tables: StoreTables, timeline: Timeline) -> None:
+    tables.timelines.delete(f"video_id = '{_escape_sql_str(timeline.video_id)}'")
+    row = {
+        "video_id": timeline.video_id,
+        "segment_strategy": timeline.segment_strategy,
+        "words": [w.model_dump() for w in timeline.words],
+        "shots": [asdict(s) for s in timeline.shots],
+        "topics": [asdict(t) for t in timeline.topics],
+    }
+    tables.timelines.add(pa.Table.from_pylist([row], schema=timelines_schema))
+
+
+def get_timeline(tables: StoreTables, video_id: str) -> Timeline | None:
+    """Return `video_id`'s timeline, or None if it was ingested before they existed."""
+    rows = (
+        tables.timelines.search()
+        .where(f"video_id = '{_escape_sql_str(video_id)}'")
+        .limit(1)
+        .to_arrow()
+        .to_pylist()
+    )
+    if not rows:
+        return None
+    return Timeline(
+        video_id=video_id,
+        segment_strategy=rows[0]["segment_strategy"],
+        words=[TranscriptWord(**w) for w in rows[0]["words"]],
+        shots=[ShotChange(**s) for s in rows[0]["shots"]],
+        topics=[Topic(**t) for t in rows[0]["topics"]],
+    )
+
+
+def upsert_mind_map(tables: StoreTables, mind_map: MindMap) -> None:
+    tables.mind_maps.delete(f"video_id = '{_escape_sql_str(mind_map.video_id)}'")
+    tables.mind_maps.add(pa.Table.from_pylist([asdict(mind_map)], schema=mind_maps_schema))
+
+
+def get_mind_map(tables: StoreTables, video_id: str) -> MindMap | None:
+    rows = (
+        tables.mind_maps.search()
+        .where(f"video_id = '{_escape_sql_str(video_id)}'")
+        .limit(1)
+        .to_arrow()
+        .to_pylist()
+    )
+    if not rows:
+        return None
+    return MindMap(video_id, rows[0]["summary"], [Theme(**t) for t in rows[0]["themes"]])
+
+
+def get_topics(tables: StoreTables, video_ids: Iterable[str]) -> dict[str, list[Topic]]:
+    """Map each video that has topics to them, without reading its word timings."""
+    ids = ", ".join(f"'{_escape_sql_str(v)}'" for v in sorted(set(video_ids)))
+    if not ids:
+        return {}
+    rows = (
+        tables.timelines.search()
+        .where(f"video_id IN ({ids})")
+        .select(["video_id", "topics"])
+        .limit(None)
+        .to_arrow()
+        .to_pylist()
+    )
+    return {r["video_id"]: [Topic(**t) for t in r["topics"]] for r in rows if r["topics"]}
+
+
 def stored_frames_per_segment(tables: StoreTables, video_id: str) -> int:
     """The `frames_per_segment` setting `video_id` was ingested with."""
     rows = (
@@ -317,6 +449,14 @@ def stored_frames_per_segment(tables: StoreTables, video_id: str) -> int:
 def count_segments_for_video(tables: StoreTables, video_id: str) -> int:
     """Number of segments stored for `video_id` (no row payload transferred)."""
     return int(tables.segments.count_rows(f"video_id = '{_escape_sql_str(video_id)}'"))
+
+
+def list_video_names(tables: StoreTables) -> list[VideoName]:
+    rows = (
+        tables.videos.search().select(["video_id", "relative_path"]).limit(None).to_arrow()
+    ).to_pylist()
+    names = [VideoName(str(r["video_id"]), str(r["relative_path"])) for r in rows]
+    return sorted(names, key=lambda v: (v.name, v.video_id))
 
 
 def get_segments_for_video(tables: StoreTables, video_id: str) -> list[dict[str, Any]]:

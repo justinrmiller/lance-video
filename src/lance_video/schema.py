@@ -10,6 +10,8 @@ VISION_EMBED_DIM = 1152  # google/siglip2-so400m-patch14-384 (same dim as SigLIP
 VIDEOS_TABLE = "videos"
 SEGMENTS_TABLE = "segments"
 FRAMES_TABLE = "frames"
+TIMELINES_TABLE = "timelines"
+MIND_MAPS_TABLE = "mind_maps"
 METADATA_TABLE = "_metadata"
 
 # Blob storage opt-in: tagging a `large_binary` column with
@@ -74,6 +76,57 @@ frames_schema = pa.schema(
         pa.field("frames_per_segment", pa.int32()),  # setting used at ingest
         pa.field("visual_embedding", pa.list_(pa.float32(), VISION_EMBED_DIM)),
         pa.field("keyframe_jpeg", pa.large_binary(), metadata=_BLOB_METADATA),
+    ]
+)
+
+
+# One row per video: what was heard and seen when, plus how it was segmented.
+timelines_schema = pa.schema(
+    [
+        pa.field("video_id", pa.string()),
+        pa.field("segment_strategy", pa.string()),
+        pa.field(
+            "words",
+            pa.list_(
+                pa.struct(
+                    [
+                        pa.field("word", pa.string()),
+                        pa.field("start", pa.float64()),
+                        pa.field("end", pa.float64()),
+                    ]
+                )
+            ),
+        ),
+        pa.field(
+            "shots",
+            pa.list_(pa.struct([pa.field("t_s", pa.float64()), pa.field("score", pa.float64())])),
+        ),
+        # What each segment is about, in `idx` order. Empty for fixed segments.
+        pa.field(
+            "topics",
+            pa.list_(pa.struct([pa.field("title", pa.string()), pa.field("summary", pa.string())])),
+        ),
+    ]
+)
+
+
+# One row per video with a mind map: its segments grouped into themes.
+mind_maps_schema = pa.schema(
+    [
+        pa.field("video_id", pa.string()),
+        pa.field("summary", pa.string()),
+        pa.field(
+            "themes",
+            pa.list_(
+                pa.struct(
+                    [
+                        pa.field("title", pa.string()),
+                        pa.field("summary", pa.string()),
+                        pa.field("segments", pa.list_(pa.int32())),  # `idx` values
+                    ]
+                )
+            ),
+        ),
     ]
 )
 

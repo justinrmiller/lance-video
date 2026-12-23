@@ -96,7 +96,9 @@ def ingested_db(tmp_path: Path, fixture_video: Path) -> store.StoreTables:
     hashes of the input strings via the shared fakes.
     """
     cfg = Config(
-        segmentation=SegmentationConfig(segment_seconds=2.0, merge_short_tail=False),
+        segmentation=SegmentationConfig(
+            strategy="fixed", segment_seconds=2.0, merge_short_tail=False
+        ),
         frames=FrameSamplingConfig(max_long_edge=128, jpeg_quality=60),
         db_path=tmp_path / "db",
     )

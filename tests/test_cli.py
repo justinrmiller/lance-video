@@ -63,6 +63,8 @@ def test_ingest_end_to_end_with_injected_fakes(
         [
             "ingest",
             str(root),
+            "--segment-by",
+            "fixed",
             "--segment-seconds",
             "2",
             "--no-merge-short-tail",
@@ -108,6 +110,8 @@ def _build_ingested_db(
         [
             "ingest",
             str(src),
+            "--segment-by",
+            "fixed",
             "--segment-seconds",
             "2",
             "--no-merge-short-tail",
@@ -285,6 +289,8 @@ def test_ingest_repeat_skips_and_broken_fails(
     args = [
         "ingest",
         str(src),
+        "--segment-by",
+        "fixed",
         "--segment-seconds",
         "2",
         "--no-merge-short-tail",
@@ -322,6 +328,8 @@ def test_ingest_single_file_sets_basename_relative_path(
         [
             "ingest",
             str(single),
+            "--segment-by",
+            "fixed",
             "--segment-seconds",
             "2",
             "--no-merge-short-tail",
@@ -508,7 +516,17 @@ def test_cli_validation_hardening(
 
     # Invalid ingest Config -> exit 2 (not uncaught ValidationError).
     r_seg = runner.invoke(
-        app, ["ingest", str(fixture_video), "--segment-seconds", "0", "--db-path", str(db_path)]
+        app,
+        [
+            "ingest",
+            str(fixture_video),
+            "--segment-by",
+            "fixed",
+            "--segment-seconds",
+            "0",
+            "--db-path",
+            str(db_path),
+        ],
     )
     assert r_seg.exit_code == 2
     assert "invalid configuration" in r_seg.stderr
@@ -567,3 +585,32 @@ def test_cli_validation_hardening(
     )
     assert r_sql.exit_code == 2
     assert "search failed" in r_sql.stderr
+
+
+def test_mindmap_builds_once_then_reads_the_stored_one(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lance_video import store
+    from tests._fakes import FakeVLM
+
+    db_path = _build_ingested_db(tmp_path, fixture_video, monkeypatch)
+    fake = FakeVLM([0])
+    monkeypatch.setattr(cli_mod, "LocalVLM", lambda *_: fake)
+    args = ["mindmap", "--db-path", str(db_path)]
+
+    untitled = runner.invoke(app, args)
+    assert untitled.exit_code == 2 and "semantic segmentation" in untitled.stderr
+
+    tables = store.ensure_tables(store.connect(db_path))
+    [video] = store.list_video_names(tables)
+    topics = [store.Topic(f"Title {i}", "S") for i in range(5)]
+    store.upsert_timeline(tables, store.Timeline(video.video_id, "semantic", [], [], topics))
+    for _ in range(2):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert "Everything — All of it." in result.stdout
+        assert "00:00:02–00:00:04  Title 1" in result.stdout
+    assert len(fake.prompts) == 1
+    assert runner.invoke(app, [*args, "--rebuild"]).exit_code == 0
+    assert len(fake.prompts) == 2
+    assert runner.invoke(app, ["mindmap", "nope", "--db-path", str(db_path)]).exit_code == 2
