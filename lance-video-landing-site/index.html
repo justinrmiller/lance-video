@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>lance-video — Search a folder of videos with LanceDB</title>
-  <meta name="description" content="Point lance-video at a folder of videos. It transcribes the speech, indexes what appears on screen into LanceDB, and plays back matching clips from a browser or the command line.">
+  <meta name="description" content="Point lance-video at a folder of videos. A local model splits each one where the subject changes, titles every part and maps out its themes. Then search by what was said or shown, and play the matching clip.">
   <link rel="canonical" href="https://www.justinrmiller.com/lance-video/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://www.justinrmiller.com/lance-video/">
   <meta property="og:title" content="lance-video: search a folder of videos with LanceDB">
-  <meta property="og:description" content="Point lance-video at your videos, search by what was said or what is on screen, and play back the matching clip.">
+  <meta property="og:description" content="Search your videos by what was said or what is on screen, and see what each one is about in a mind map. Everything runs on your own machine.">
   <meta property="og:image" content="https://www.justinrmiller.com/lance-video/assets/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -63,9 +63,9 @@
 
           <h1>Search a folder of videos by what&rsquo;s said or what&rsquo;s on screen.</h1>
           <p class="lead">
-            Point <code>lance-video</code> at your videos. It transcribes the speech, indexes what
-            appears on screen into LanceDB, and plays back the exact matching clip from a browser
-            or the command line.
+            Point <code>lance-video</code> at your videos. A local model splits each one where the
+            subject changes, titles every part, and maps out its themes. Search it all from a browser
+            or the command line, and play the exact clip.
           </p>
 
           <div class="cta-row">
@@ -81,14 +81,14 @@
           <picture>
             <source data-shot-source data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" srcset="assets/search-dark.webp" media="(prefers-color-scheme: dark)">
             <img data-shot data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" src="assets/search-light.webp" width="1440" height="900"
-                 alt="lance-video Search web UI showing a multi-mode search query, a results table with scores, paths, timestamps, and transcript snippets, and the selected clip playing in the video player.">
+                 alt="lance-video Search web UI showing a multi-mode search query, a results table with scores, titles, timestamps, and transcript snippets, and the selected clip in the video player.">
           </picture>
         </figure>
       </div>
     </section>
 
     <!-- Capability strip -------------------------------------------------->
-    <section class="strip" aria-label="Formats, search types, and storage">
+    <section class="strip" aria-label="Formats, search types, video understanding, and storage">
       <div class="wrap strip-inner">
         <div class="strip-group">
           <span class="strip-label">Reads</span>
@@ -106,6 +106,14 @@
           </ul>
         </div>
         <div class="strip-group">
+          <span class="strip-label">Understands</span>
+          <ul class="chips">
+            <li class="accent">topics</li>
+            <li class="accent">scenes</li>
+            <li class="accent">themes</li>
+          </ul>
+        </div>
+        <div class="strip-group">
           <span class="strip-label">Saves to</span>
           <ul class="chips">
             <li>LanceDB</li><li>local folder</li><li>s3://</li>
@@ -119,7 +127,7 @@
       <div class="wrap">
         <header class="section-head">
           <h2 id="tour-title">Inside the web UI</h2>
-          <p>Run <code>uv run lance-video ui</code> to open the browser interface. Search, index new folders, manage your database, or check the built-in Guide tab in one place.</p>
+          <p>Run <code>uv run lance-video ui</code> to open the browser interface. Index a folder, search it, see what each video is about, and look after the database in one place. A built-in Guide tab explains every control.</p>
         </header>
 
         <div class="tour">
@@ -128,7 +136,7 @@
               <picture>
                 <source data-shot-source data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" srcset="assets/search-dark.webp" media="(prefers-color-scheme: dark)">
                 <img data-shot data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" src="assets/search-light.webp" width="1440" height="900" loading="lazy"
-                     alt="The Search tab: query controls on the left, a video player showing the selected slide clip above a table of matching clips with rank, score, path, time range, and transcript snippet.">
+                     alt="The Search tab: query controls on the left, a video player showing the selected slide clip above a table of matching clips with rank, score, title, time range, and transcript snippet.">
               </picture>
             </figure>
             <div class="tour-copy">
@@ -137,7 +145,7 @@
                 <li>Type what you remember someone saying, describe a scene, or drop in a reference image.</li>
                 <li>Search by transcript (<code>text</code>), by what is on screen (<code>visual</code>), or blend both together (<code>multi</code>) with a slider.</li>
                 <li>Narrow results with a SQL filter, such as <code>start_s &gt;= 60</code> to skip the first minute.</li>
-                <li>Click any row in the results to play that exact clip right in the browser.</li>
+                <li>Each result shows the title of its part. Click a row to play that exact clip and read its summary.</li>
               </ul>
               <div class="code-wrap">
                 <pre class="cli-block"><code class="cli">lance-video search "columnar storage" --mode multi --visual-weight 0.4</code></pre>
@@ -149,22 +157,45 @@
           <article class="tour-row">
             <figure class="tour-shot shot">
               <picture>
+                <source data-shot-source data-dark="assets/mindmap-dark.webp" data-light="assets/mindmap-light.webp" srcset="assets/mindmap-dark.webp" media="(prefers-color-scheme: dark)">
+                <img data-shot data-dark="assets/mindmap-dark.webp" data-light="assets/mindmap-light.webp" src="assets/mindmap-light.webp" width="1440" height="900" loading="lazy"
+                     alt="The Mind map tab: a summary of a talk and its clip player, above a map with the talk in the middle, its themes around it, and the parts of the video about each theme.">
+              </picture>
+            </figure>
+            <div class="tour-copy">
+              <h3>Mind map</h3>
+              <ul class="ticks">
+                <li>See what a whole video is about before you watch it: a short summary, its main themes, and the parts about each one.</li>
+                <li>Parts are grouped by meaning, so a question at the end sits with the subject it asks about.</li>
+                <li>Click a part to play its clip, or a theme to read what the video says about it.</li>
+                <li>Maps are made automatically during ingest, and print as an outline in the terminal.</li>
+              </ul>
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video mindmap --db-path ./lance-video.db</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video mindmap --db-path ./lance-video.db">Copy</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="tour-row">
+            <figure class="tour-shot shot">
+              <picture>
                 <source data-shot-source data-dark="assets/ingest-dark.webp" data-light="assets/ingest-light.webp" srcset="assets/ingest-dark.webp" media="(prefers-color-scheme: dark)">
                 <img data-shot data-dark="assets/ingest-dark.webp" data-light="assets/ingest-light.webp" src="assets/ingest-light.webp" width="1440" height="900" loading="lazy"
-                     alt="The Ingest tab: videos directory input, include and exclude patterns, a Discover preview table listing lance_columnar_talk.mp4, and clip length controls.">
+                     alt="The Ingest tab: videos directory input, include and exclude patterns, a Discover preview table listing lance_video_tour.mp4, and the choice between semantic and fixed segmentation.">
               </picture>
             </figure>
             <div class="tour-copy">
               <h3>Ingest</h3>
               <ul class="ticks">
                 <li>Point it at a folder or a single file, add include or exclude patterns, and click <strong>Discover</strong> to see what will be indexed.</li>
-                <li>Choose how long each clip should be, whether clips overlap, and whether cuts snap to sentence endings.</li>
+                <li>By default a local model cuts where the subject or scene changes. Prefer equal lengths? Choose <code>fixed</code>, and only its options are shown.</li>
                 <li>Click <strong>Run ingest</strong> to watch progress and logs stage by stage, or <strong>Cancel</strong> to stop cleanly mid-run.</li>
                 <li>The speech model only loads when you start an ingest, so opening the app just to search stays quick.</li>
               </ul>
               <div class="code-wrap">
-                <pre class="cli-block"><code class="cli">lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db</code></pre>
-                <button type="button" class="copy-btn js-only" data-copy="lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db">Copy</button>
+                <pre class="cli-block"><code class="cli">lance-video ingest ./videos --db-path ./lance-video.db</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video ingest ./videos --db-path ./lance-video.db">Copy</button>
               </div>
             </div>
           </article>
@@ -174,14 +205,14 @@
               <picture>
                 <source data-shot-source data-dark="assets/database-dark.webp" data-light="assets/database-light.webp" srcset="assets/database-dark.webp" media="(prefers-color-scheme: dark)">
                 <img data-shot data-dark="assets/database-dark.webp" data-light="assets/database-light.webp" src="assets/database-light.webp" width="1440" height="900" loading="lazy"
-                     alt="The Database tab: video and clip counts, model names, search indexes, and a table of indexed videos.">
+                     alt="The Database tab: counts of videos, segments, frames and mind maps, the models in use, search indexes, and a table of indexed videos.">
               </picture>
             </figure>
             <div class="tour-copy">
               <h3>Database</h3>
               <ul class="ticks">
-                <li>Check how many videos and clips are in the store, which models indexed them, and which search indexes are built.</li>
-                <li>Click any video to inspect its clips and transcript snippets.</li>
+                <li>Check what is in the store, which models are in use, and which search indexes are built. <strong>Schema</strong> explains every table and column.</li>
+                <li>Click any video to read its parts in order, like chapters, and browse its frames. Click one to play the clip.</li>
                 <li>Rebuild search indexes in one click with <strong>Rebuild indexes</strong>.</li>
                 <li>Remove a video and all of its clips from the database under <strong>Danger zone</strong>.</li>
               </ul>
@@ -278,13 +309,13 @@
               </button>
               <button type="button" class="stage-btn" data-stage="split" aria-pressed="false">
                 <span class="stage-num">03</span>
-                <span class="stage-name">Split clips</span>
-                <span class="stage-role">windows &amp; overlap</span>
+                <span class="stage-name">Split by meaning</span>
+                <span class="stage-role">topics &amp; scenes</span>
               </button>
               <button type="button" class="stage-btn" data-stage="clips" aria-pressed="false">
                 <span class="stage-num">04</span>
                 <span class="stage-name">Cut media</span>
-                <span class="stage-role">MP4 &amp; thumbnail</span>
+                <span class="stage-role">MP4 &amp; frames</span>
               </button>
               <button type="button" class="stage-btn" data-stage="index" aria-pressed="false">
                 <span class="stage-num">05</span>
@@ -294,7 +325,7 @@
               <button type="button" class="stage-btn" data-stage="save" aria-pressed="false">
                 <span class="stage-num">06</span>
                 <span class="stage-name">Save</span>
-                <span class="stage-role">LanceDB store</span>
+                <span class="stage-role">store &amp; mind map</span>
               </button>
             </div>
 
@@ -327,8 +358,8 @@
                   <p class="small">One row per indexed video file.</p>
                   <ul class="schema-cols">
                     <li><span>File path &amp; name</span><span>location on disk</span></li>
-                    <li><span>Length &amp; format</span><span>duration, fps, size, codec</span></li>
-                    <li><span>Clip settings</span><span>length &amp; overlap used</span></li>
+                    <li><span>Length &amp; format</span><span>duration, fps, size</span></li>
+                    <li><span>Clip settings</span><span>if cut at fixed lengths</span></li>
                     <li><span>Full transcript</span><span>all spoken text</span></li>
                   </ul>
                 </div>
@@ -337,19 +368,66 @@
               <article class="card">
                 <div class="card-head">segments</div>
                 <div class="card-body">
-                  <p class="small">One searchable row per clip.</p>
+                  <p class="small">One searchable row per part of a video.</p>
                   <ul class="schema-cols">
                     <li><span>Timestamps</span><span>start and end seconds</span></li>
-                    <li><span>Transcript</span><span>words spoken in this clip</span></li>
-                    <li><span>Search vectors</span><span>meaning of speech &amp; image</span></li>
-                    <li><span>Media</span><span>playable MP4 clip &amp; thumbnail</span></li>
+                    <li><span>Transcript</span><span>words spoken in it</span></li>
+                    <li><span>Search vectors</span><span>speech &amp; image</span></li>
+                    <li><span>Media</span><span>MP4 clip &amp; main frame</span></li>
+                  </ul>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">frames</div>
+                <div class="card-body">
+                  <p class="small">More frames from each part, so brief sights are found too.</p>
+                  <ul class="schema-cols">
+                    <li><span>Timestamp</span><span>when it is shown</span></li>
+                    <li><span>Search vector</span><span>what it looks like</span></li>
+                    <li><span>Picture</span><span>the frame itself</span></li>
+                  </ul>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">timelines</div>
+                <div class="card-body">
+                  <p class="small">One row per video: what happens when.</p>
+                  <ul class="schema-cols">
+                    <li><span>Words</span><span>each with its time</span></li>
+                    <li><span>Shot changes</span><span>when and how much</span></li>
+                    <li><span>Topics</span><span>each part&rsquo;s title &amp; summary</span></li>
+                  </ul>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">mind_maps</div>
+                <div class="card-body">
+                  <p class="small">One row per video with a mind map.</p>
+                  <ul class="schema-cols">
+                    <li><span>Summary</span><span>the whole video</span></li>
+                    <li><span>Themes</span><span>title &amp; summary</span></li>
+                    <li><span>Parts</span><span>which belong to each</span></li>
+                  </ul>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">_metadata</div>
+                <div class="card-body">
+                  <p class="small">Settings of the store itself.</p>
+                  <ul class="schema-cols">
+                    <li><span>Text model</span><span>used for speech vectors</span></li>
+                    <li><span>Vision model</span><span>used for frame vectors</span></li>
                   </ul>
                 </div>
               </article>
             </div>
 
             <div class="storage-note">
-              Playable MP4 clips and thumbnails live inside the database itself and are only fetched when you click a hit to play it, so searches stay quick. Stores work on a local folder or on <code>s3://</code>, and record which models built them so incompatible indexes aren&rsquo;t mixed by accident.
+              Playable MP4 clips and frames live inside the database itself and are only fetched when you click a hit to play it, so searches stay quick. Stores work on a local folder or on <code>s3://</code>, and record which models built them so incompatible indexes aren&rsquo;t mixed by accident.
             </div>
           </div>
         </div>
@@ -367,6 +445,24 @@
         <div class="feature-grid">
           <article class="card">
             <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Cuts follow the subject</h3>
+              <p>Parts begin where a new topic, question or scene does, whether that takes fifteen seconds or ten minutes. Cuts never land in the middle of a sentence.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>Works without speech too</h3>
+              <p>The model looks at each shot as well as reading the transcript, so silent stretches and films get described, titled and split.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><span class="dot" aria-hidden="true"></span>The model looks after itself</h3>
+              <p>Qwen 4 starts through llama.cpp when it&rsquo;s needed, frees its memory when idle, and stops when you quit.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
               <h3><span class="dot" aria-hidden="true"></span>Clips start where the match does</h3>
               <p>Each playable clip is cut cleanly to the time window it covers, so what you hear matches the text shown beside it.</p>
             </div>
@@ -374,13 +470,13 @@
           <article class="card">
             <div class="card-body">
               <h3><span class="dot" aria-hidden="true"></span>Runs on your own machine</h3>
-              <p>Your videos, transcripts, and searches never leave your computer unless you choose to point the database at S3.</p>
+              <p>Every model runs locally. Your videos, transcripts, and searches never leave your computer unless you choose to point the database at S3.</p>
             </div>
           </article>
           <article class="card">
             <div class="card-body">
               <h3><span class="dot" aria-hidden="true"></span>Safe to run again</h3>
-              <p>Add new videos to the same folder and re-run ingest. Already-indexed files are skipped, and changing clip lengths replaces the old clips cleanly.</p>
+              <p>Add new videos to the same folder and re-run ingest. Already-indexed files are skipped, and changing how videos are split replaces the old clips cleanly.</p>
             </div>
           </article>
           <article class="card">
@@ -398,7 +494,7 @@
           <article class="card">
             <div class="card-body">
               <h3><span class="dot" aria-hidden="true"></span>Uses your GPU if you have one</h3>
-              <p>Picks CUDA on Linux/Windows, Apple Silicon where supported, or CPU automatically, so there&rsquo;s no manual setup to get started.</p>
+              <p>Speech, text and image models pick CUDA, Apple Silicon or CPU automatically, so there&rsquo;s nothing to configure.</p>
             </div>
           </article>
         </div>
@@ -410,7 +506,7 @@
       <div class="wrap">
         <header class="section-head">
           <h2 id="quickstart-title">Get started</h2>
-          <p>Needs Python <strong>3.14</strong> or newer, <code>ffmpeg</code> and <code>ffprobe</code> on your <code>PATH</code>, and <a href="https://docs.astral.sh/uv/">uv</a>.</p>
+          <p>Needs Python <strong>3.14</strong> or newer, <code>ffmpeg</code> and <code>ffprobe</code> on your <code>PATH</code>, and <a href="https://docs.astral.sh/uv/">uv</a>. Splitting by meaning and mind maps also need <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> and a Qwen 4 model.</p>
         </header>
 
         <div class="quickstart-grid">
@@ -429,21 +525,35 @@ uv sync</code></pre>
           </article>
 
           <article class="card">
-            <div class="card-head">2 &middot; Index a folder</div>
+            <div class="card-head">2 &middot; Get the local model</div>
+            <div class="card-body">
+              <p class="platform-meta">Install llama.cpp and download Qwen 4, about 37&nbsp;GB.</p>
+              <div class="code-wrap">
+                <pre class="code"><code>brew install llama.cpp
+uv run hf download unsloth/Qwen4-35B-A3B-GGUF \
+  --include "UD-Q4_K_XL/*" \
+  --include "mmproj-F16.gguf"</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="brew install llama.cpp &amp;&amp; uv run hf download unsloth/Qwen4-35B-A3B-GGUF --include &quot;UD-Q4_K_XL/*&quot; --include &quot;mmproj-F16.gguf&quot;">Copy</button>
+              </div>
+              <p class="small">Optional. It uses about 26&nbsp;GB of memory while working. Skip it and add <code>--segment-by fixed</code> in the next step to cut at equal lengths instead.</p>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">3 &middot; Index a folder</div>
             <div class="card-body">
               <p class="platform-meta">Point it at your videos and pick a place for the database.</p>
               <div class="code-wrap">
                 <pre class="code"><code>uv run lance-video ingest ./videos \
-  --segment-seconds 30 \
   --db-path ./lance-video.db</code></pre>
-                <button type="button" class="copy-btn js-only" data-copy="uv run lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db">Copy</button>
+                <button type="button" class="copy-btn js-only" data-copy="uv run lance-video ingest ./videos --db-path ./lance-video.db">Copy</button>
               </div>
               <p class="small">The first run downloads the speech and vision models (~5&ndash;6&nbsp;GB) and caches them locally.</p>
             </div>
           </article>
 
           <article class="card">
-            <div class="card-head">3 &middot; Search and watch</div>
+            <div class="card-head">4 &middot; Search and watch</div>
             <div class="card-body">
               <p class="platform-meta">Open the web UI, or run queries straight from your terminal.</p>
               <div class="code-wrap">
@@ -451,7 +561,7 @@ uv sync</code></pre>
   --db-path ./lance-video.db</code></pre>
                 <button type="button" class="copy-btn js-only" data-copy="uv run lance-video ui --db-path ./lance-video.db">Copy</button>
               </div>
-              <p class="small">You can also run <code>search</code>, <code>info</code>, and <code>reindex</code> directly from the CLI.</p>
+              <p class="small">You can also run <code>search</code>, <code>mindmap</code>, <code>info</code>, and <code>reindex</code> directly from the CLI.</p>
             </div>
           </article>
         </div>
@@ -468,8 +578,10 @@ uv sync</code></pre>
         <h2 id="not-yet-title">What it doesn&rsquo;t do (yet)</h2>
         <ul class="limits">
           <li>Videos are indexed one at a time, so a large folder takes a while on CPU.</li>
-          <li>The first ingest downloads roughly 5&ndash;6&nbsp;GB of models to your local cache.</li>
-          <li>Moving or renaming an indexed video orphans its old entries until you re-ingest the folder.</li>
+          <li>Splitting by meaning takes time and memory: a 75-minute film took about half an hour on an Apple Silicon Mac with 48&nbsp;GB.</li>
+          <li>The model decides where to cut and what to call each part, so it can get some wrong.</li>
+          <li>The first ingest downloads roughly 5&ndash;6&nbsp;GB of speech and search models to your local cache.</li>
+          <li>Moving or renaming an indexed video leaves its old entries behind until you delete them in the Database tab.</li>
           <li>Every search encodes your query on the fly, which feels quick for personal use but isn&rsquo;t built for high-traffic servers.</li>
           <li>There&rsquo;s no Python 3.15 support yet because one of the speech dependencies only publishes packages through Python 3.14.</li>
         </ul>

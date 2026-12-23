@@ -94,7 +94,7 @@ The first ingest downloads Whisper, e5-instruct and SigLIP 2 to `~/.cache/huggin
 git clone https://github.com/justinrmiller/lance-video.git
 cd lance-video
 uv sync
-uv run pytest -v     # 451 passed, 6 skipped
+uv run pytest -v     # 452 passed, 6 skipped
 ```
 
 ### Ingest
@@ -178,7 +178,7 @@ lance-video/
 ├── pyproject.toml
 ├── uv.lock
 ├── docs/                          # architecture, pipeline, search, cli-and-ui, development
-│   └── screenshots/               # dark/light Gradio captures (Search, Ingest, Database)
+│   └── screenshots/               # dark/light Gradio captures (Ingest, Search, Mind map, Database)
 ├── lance-video-landing-site/      # static landing site + make_assets.py
 ├── scripts/
 │   ├── demo.sh                    # one-shot ingest + search demo (CLI only)
@@ -202,7 +202,7 @@ lance-video/
 │   ├── store.py                   # LanceDB connect / URI helpers / upsert / blob reads
 │   ├── transcribe.py              # ffmpeg audio decode + faster-whisper + map_text_to_window
 │   └── ui_app.py                  # Gradio 6 Blocks app, neutral theme, Guide tab, pure helpers
-└── tests/                         # 451 tests (+ 6 opt-in integration tests)
+└── tests/                         # 452 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -222,7 +222,7 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                                                              # 451 passed, 6 skipped
+uv run pytest -v                                                              # 452 passed, 6 skipped
 uv run ruff check src tests scripts lance-video-landing-site/make_assets.py   # lint
 uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py  # formatting gate
 uv run ty check                                                               # static type check (Astral's `ty`)

@@ -343,6 +343,16 @@ def _select(index: Any, row_value: list[Any] | None = None) -> gr.SelectData:
     return gr.SelectData(None, {"index": index, "value": None, "row_value": row_value})
 
 
+def test_ingest_progress_is_a_percentage(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    updates = [ui_app.IngestProgress(0.5625, "working"), ui_app.IngestProgress(1.0, "done")]
+    monkeypatch.setattr(ui_app, "run_ingest_streaming", lambda *a, **k: iter(updates))
+    on_ingest = _handler(build_app(ctx), "_on_ingest")
+    options = ("semantic", True, "", "", 30, 0, True, 5, 0, 0.5, 1, 85, 512, False)
+    assert list(on_ingest(str(tmp_path), "", "", *options)) == [(56, "working"), (100, "done")]
+
+
 def test_only_the_selected_segmentation_options_show(ctx: AppContext) -> None:
     demo = build_app(ctx)
     labels = {b.label: b for b in demo.blocks.values() if getattr(b, "label", None)}

@@ -9,8 +9,8 @@ Run it again whenever those screenshots change:
 
     uv run lance-video-landing-site/make_assets.py
 
-It writes assets/: the Search, Ingest, and Database UI screenshots in both dark
-and light themes (WebP), the SVG/PNG icons, and the 1200x630 Open Graph card.
+It writes assets/: the Search, Mind map, Ingest, and Database UI screenshots in both
+dark and light themes (WebP), the SVG/PNG icons, and the 1200x630 Open Graph card.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ ASSETS = SITE / "assets"
 SHOTS = [
     "search-dark",
     "search-light",
+    "mindmap-dark",
+    "mindmap-light",
     "ingest-dark",
     "ingest-light",
     "database-dark",

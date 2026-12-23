@@ -1181,7 +1181,7 @@ def build_app(ctx: AppContext) -> Any:
         frame_jpeg_quality: int,
         frame_max_long_edge: int,
         force: bool,
-    ) -> Iterator[tuple[float, str]]:
+    ) -> Iterator[tuple[int, str]]:
         nonlocal ingest_running
         with ingest_lock:
             ingest_running = True
@@ -1189,7 +1189,7 @@ def build_app(ctx: AppContext) -> Any:
         try:
             root_str = (root or "").strip()
             if not root_str:
-                yield 1.0, "no path provided"
+                yield 100, "no path provided"
                 return
             inc = (
                 tuple(p.strip() for p in (include or "").split(",") if p.strip()) or DEFAULT_INCLUDE
@@ -1216,7 +1216,7 @@ def build_app(ctx: AppContext) -> Any:
                 force=force,
                 cancel_event=ingest_cancel,
             ):
-                yield update.fraction, update.log
+                yield round(update.fraction * 100), update.log
         finally:
             with ingest_lock:
                 ingest_running = False
@@ -1327,11 +1327,11 @@ def build_app(ctx: AppContext) -> Any:
                     cancel_btn = gr.Button("Cancel", variant="stop")
 
                 progress_out = gr.Slider(
-                    0.0,
-                    1.0,
-                    value=0.0,
-                    step=0.001,
-                    label="Progress",
+                    0,
+                    100,
+                    value=0,
+                    step=1,
+                    label="Progress (%)",
                     interactive=False,
                 )
                 log_out = gr.Textbox(
