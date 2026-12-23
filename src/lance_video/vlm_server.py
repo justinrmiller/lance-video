@@ -10,6 +10,7 @@ import atexit
 import contextlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -54,6 +55,12 @@ def find_model() -> Path | None:
         if "mmproj" not in path.name and ("-of-" not in path.name or "-00001-of-" in path.name)
     ]
     return max(found, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def model_name() -> str | None:
+    """The name of the model that would be served, or None if there is none here."""
+    model = find_model()
+    return re.sub(r"-\d{5}-of-\d{5}$", "", model.stem) if model else None
 
 
 def find_projector(model: Path) -> Path | None:

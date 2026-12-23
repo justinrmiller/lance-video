@@ -9,7 +9,7 @@ import gradio as gr
 import pytest
 from PIL import Image
 
-from lance_video import store
+from lance_video import store, ui_app, vlm_server
 from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
 from lance_video.pipeline import process_video
 from lance_video.search import SearchHit
@@ -500,6 +500,28 @@ def test_list_videos_and_segments_round_float32_noise(fresh_ctx: AppContext) -> 
     srows = list_segments_for_video(fresh_ctx.tables, "f32vid")
     assert srows[0].time == "00:00:00–00:00:30"
     assert srows[0].length_s == 30
+
+
+def test_schema_markdown_explains_every_column(ctx: AppContext) -> None:
+    md = ui_app.schema_markdown(ctx.tables)
+    for name in ("videos", "segments", "frames", "timelines", "mind_maps", "_metadata"):
+        assert f"#### `{name}`" in md
+    assert "|  |" not in md  # a column without a note
+    assert "| `text_embedding` | vector of 1024 |" in md
+    assert "| `clip_bytes` | blob |" in md
+    assert "| `shots` | list of {t_s, score} |" in md
+
+
+def test_db_stats_name_the_local_model(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "no Qwen 4 GGUF found" in db_stats_markdown(ctx.tables)
+    monkeypatch.setattr(vlm_server, "find_model", lambda: Path("Qwen4-Q4-00001-of-00002.gguf"))
+    assert "mind maps: `Qwen4-Q4`" in db_stats_markdown(ctx.tables)
+
+    def missing() -> None:
+        raise vlm_server.ServerStartError("LV_VLM_GGUF is set to x, which is not a file")
+
+    monkeypatch.setattr(vlm_server, "find_model", missing)
+    assert "not a file" in db_stats_markdown(ctx.tables)
 
 
 def test_db_stats_markdown_contains_key_facts(ctx: AppContext) -> None:

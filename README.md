@@ -94,7 +94,7 @@ The first ingest downloads Whisper, e5-instruct and SigLIP 2 to `~/.cache/huggin
 git clone https://github.com/justinrmiller/lance-video.git
 cd lance-video
 uv sync
-uv run pytest -v     # 449 passed, 6 skipped
+uv run pytest -v     # 451 passed, 6 skipped
 ```
 
 ### Ingest
@@ -156,7 +156,8 @@ The UI is a Gradio 6 Blocks app styled with a restrained neutral dark/light them
 - Made automatically by `semantic` ingests; also `lance-video mindmap` in the terminal.
 
 **Database** — administer the LanceDB store (auto-refreshes when you switch to the tab).
-- Top: stats Markdown (row counts, persisted embedding model identifiers, every index on the segments table), updated automatically after rebuilds and deletes.
+- Top: stats Markdown (row counts, persisted embedding model identifiers, the local model on this machine, every index on the segments table), updated automatically after rebuilds and deletes.
+- **Schema** (collapsed accordion): every table, its columns and what they hold.
 - Middle: videos dataframe; click a row to load its segments, in order with titles and summaries, and its keyframe gallery.
 - Clip viewer: click a keyframe or a segment row to play its stored clip next to the full keyframe.
 - Danger zone (collapsed accordion): delete the selected video + its segments, gated by an "I understand…" checkbox (clears selection and resets the checkbox afterward).
@@ -201,7 +202,7 @@ lance-video/
 │   ├── store.py                   # LanceDB connect / URI helpers / upsert / blob reads
 │   ├── transcribe.py              # ffmpeg audio decode + faster-whisper + map_text_to_window
 │   └── ui_app.py                  # Gradio 6 Blocks app, neutral theme, Guide tab, pure helpers
-└── tests/                         # 449 tests (+ 6 opt-in integration tests)
+└── tests/                         # 451 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -221,7 +222,7 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                                                              # 449 passed, 6 skipped
+uv run pytest -v                                                              # 451 passed, 6 skipped
 uv run ruff check src tests scripts lance-video-landing-site/make_assets.py   # lint
 uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py  # formatting gate
 uv run ty check                                                               # static type check (Astral's `ty`)

@@ -151,7 +151,8 @@ reports clicks through `gr.HTML`.
 
 ### Database tab
 Auto-refreshes when you switch to it. Shows stats markdown (counts, embedding
-models, indexes); a videos dataframe (click a row to load that video's segments
+models, the local model a `semantic` ingest would use now, indexes); a collapsed
+**Schema** section read from the live tables, with notes from `schema.py`; a videos dataframe (click a row to load that video's segments
 and keyframe gallery; `segmented_by` shows how it was cut); the segments in order
 with their titles and summaries, like chapters; a clip player and full keyframe side by side (click
 a gallery frame or a segment row to fill both from the stored blobs); a **Rebuild indexes** button (updates stats); and a collapsed "Danger zone" that

@@ -32,7 +32,7 @@ from typing import Any
 import gradio as gr
 from PIL import Image
 
-from lance_video import discovery, mindmap, pipeline, store
+from lance_video import discovery, mindmap, pipeline, schema, store, vlm_server
 from lance_video import search as search_mod
 from lance_video.config import (
     DEFAULT_INCLUDE,
@@ -459,19 +459,52 @@ def segment_media(tables: store.StoreTables, segment_id: str) -> SegmentMedia:
     )
 
 
+def _local_model() -> str:
+    try:
+        name = vlm_server.model_name()
+    except vlm_server.ServerStartError as exc:
+        return str(exc)
+    return f"`{name}`" if name else "(no Qwen 4 GGUF found on this machine)"
+
+
 def db_stats_markdown(tables: store.StoreTables, db_path: Path | str | None = None) -> str:
     """One-shot Markdown summary for the Database tab header."""
     info = search_mod.db_info(tables, db_path=db_path)
     indices = "\n".join(f"  - {n}" for n in info.segment_indexes) or "  _(none built)_"
     return (
         f"**db**: `{info.db_path}`\n\n"
-        f"- videos: **{info.videos}**\n"
+        f"- videos: **{info.videos}** ({info.semantic_videos} cut by `semantic`)\n"
         f"- segments: **{info.segments}**\n"
         f"- frames: **{info.frames}**\n"
+        f"- mind maps: **{info.mind_maps}**\n"
         f"- text embed model: `{info.text_embed_model or '(not set)'}`\n"
-        f"- vision embed model: `{info.vision_embed_model or '(not set)'}`\n\n"
+        f"- vision embed model: `{info.vision_embed_model or '(not set)'}`\n"
+        f"- local model for `semantic` cuts and mind maps: {_local_model()}\n\n"
         f"**segment indexes**\n{indices}"
     )
+
+
+def schema_markdown(tables: store.StoreTables) -> str:
+    """Every table in the store and what its columns hold, for the Database tab."""
+    parts = []
+    for table in (
+        tables.videos,
+        tables.segments,
+        tables.frames,
+        tables.timelines,
+        tables.mind_maps,
+        tables.metadata,
+    ):
+        notes = schema.COLUMN_NOTES[table.name]
+        rows = "\n".join(
+            f"| `{field.name}` | {schema.describe_type(field.type)} | {notes.get(field.name, '')} |"
+            for field in table.schema
+        )
+        parts.append(
+            f"#### `{table.name}`\n{schema.TABLE_NOTES[table.name]}\n\n"
+            f"| column | type | what it holds |\n|---|---|---|\n{rows}"
+        )
+    return "\n\n".join(parts)
 
 
 def guide_markdown() -> str:
@@ -559,9 +592,11 @@ def guide_markdown() -> str:
         "### Database\n"
         "Inspect what is stored and run maintenance actions. This tab refreshes automatically "
         "when you open it.\n\n"
-        "- **Summary & Refresh**: Shows the DB path, video and segment counts, persisted "
-        "embedding model names, and built segment indexes. Click **Refresh** to reload "
+        "- **Summary & Refresh**: Shows the DB path, row counts, the embedding models the "
+        "store was built with, the local model that `semantic` ingests would use now, and built "
+        "segment indexes. Click **Refresh** to reload "
         "manually.\n"
+        "- **Schema**: Every table in the store, its columns and what they hold.\n"
         "- **Rebuild indexes**: Drops and rebuilds the full-text index on `text`, plus IVF "
         "vector indexes on both embedding columns once the store has at least 256 segments.\n"
         "- **Videos table**: Click any video row to load its segments and keyframes below. "
@@ -1462,6 +1497,8 @@ def build_app(ctx: AppContext) -> Any:
                     refresh_btn = gr.Button("Refresh")
                     reindex_btn = gr.Button("Rebuild indexes")
                 stats_md = gr.Markdown(db_stats_markdown(ctx.tables, ctx.db_path))
+                with gr.Accordion("Schema", open=False):
+                    gr.Markdown(schema_markdown(ctx.tables))
                 reindex_status = gr.Textbox(label="Reindex status", lines=4, interactive=False)
 
                 initial_videos_rows = list_videos(ctx.tables)
