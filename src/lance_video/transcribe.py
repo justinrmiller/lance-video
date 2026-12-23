@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 import threading
@@ -10,6 +11,8 @@ import numpy as np
 
 from lance_video.device import VALID_DEVICES
 from lance_video.models import IngestCancelled, Transcript, TranscriptWord
+
+logger = logging.getLogger(__name__)
 
 
 class TranscribeError(RuntimeError):
@@ -44,7 +47,8 @@ def _ffprobe_path() -> str:
     return path
 
 
-def _has_audio_stream(path: Path) -> bool:
+def _audio_channel_count(path: Path) -> int:
+    """Channels in the first audio track, or 0 when there is no audio track."""
     cmd = [
         _ffprobe_path(),
         "-v",
@@ -52,7 +56,7 @@ def _has_audio_stream(path: Path) -> bool:
         "-select_streams",
         "a:0",
         "-show_entries",
-        "stream=index",
+        "stream=channels",
         "-of",
         "csv=p=0",
         str(path),
@@ -60,7 +64,32 @@ def _has_audio_stream(path: Path) -> bool:
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise TranscribeError(f"ffprobe failed for {path}: {result.stderr.strip()}")
-    return bool(result.stdout.strip())
+    # MPEG-TS can list a stream once per program, so read only the first line.
+    lines = result.stdout.split()
+    return max(1, int(lines[0])) if lines else 0
+
+
+# A mono mix this far below its louder channel means the channels cancelled out.
+# Ordinary stereo never gets close: unrelated channels lose 3 dB, and sound in
+# only one channel loses 6 dB.
+_CANCELLATION_POWER_RATIO = 0.1  # -10 dB
+
+
+def _downmix_stereo(stereo: np.ndarray, *, block: int) -> np.ndarray:
+    """Average `(n, 2)` samples to mono without losing opposite-phase audio.
+
+    Some recordings carry one channel inverted, so L + R is near silence and
+    Whisper hallucinates filler such as "Thank you." Any `block`-sample stretch
+    where that happens uses its louder channel instead of the average.
+    """
+    mono = stereo.mean(axis=1, dtype=np.float32)
+    for start in range(0, len(mono), block):
+        window = stereo[start : start + block]
+        channel_power = np.mean(window**2, axis=0)
+        mix_power = np.mean(mono[start : start + block] ** 2)
+        if mix_power < _CANCELLATION_POWER_RATIO * channel_power.max():
+            mono[start : start + block] = window[:, channel_power.argmax()]
+    return mono
 
 
 def _decode_audio_ffmpeg(path: Path, *, sample_rate: int = 16_000) -> np.ndarray | None:
@@ -70,10 +99,14 @@ def _decode_audio_ffmpeg(path: Path, *, sample_rate: int = 16_000) -> np.ndarray
     metadata_errors="ignore")`, which raises `TypeError` on PyAV 19.x.
     `aresample=async=1:first_pts=0` preserves leading silence on delayed audio
     tracks without injecting artificial silence into shared-offset streams
-    like MPEG-TS.
+    like MPEG-TS. ffmpeg goes no lower than stereo; `_downmix_stereo` does the mono
+    step because `-ac 1` silences recordings with one channel inverted.
     """
-    if not _has_audio_stream(path):
+    source_channels = _audio_channel_count(path)
+    if source_channels == 0:
         return None
+    # Leave mono alone: ffmpeg attenuates it by 3 dB when expanding to stereo.
+    channels = min(source_channels, 2)
 
     cmd = [
         _ffmpeg_path(),
@@ -86,7 +119,7 @@ def _decode_audio_ffmpeg(path: Path, *, sample_rate: int = 16_000) -> np.ndarray
         "-map",
         "0:a:0",
         "-ac",
-        "1",
+        str(channels),
         "-ar",
         str(sample_rate),
         "-af",
@@ -103,7 +136,10 @@ def _decode_audio_ffmpeg(path: Path, *, sample_rate: int = 16_000) -> np.ndarray
         )
     if not result.stdout:
         return None
-    return np.frombuffer(result.stdout, dtype=np.float32).copy()
+    samples = np.frombuffer(result.stdout, dtype=np.float32)
+    if channels == 1:
+        return samples.copy()
+    return _downmix_stereo(samples.reshape(-1, 2), block=sample_rate)
 
 
 def _load_model(model_name: str, device: str, compute_type: str) -> Any:
@@ -187,6 +223,29 @@ def map_text_to_window(transcript: Transcript, start_s: float, end_s: float) -> 
     return " ".join(parts)
 
 
+def _resolve_backend(device: str, compute_type: str) -> tuple[str, str]:
+    """Pick the CTranslate2 `(device, compute_type)` to load Whisper with.
+
+    `auto` prefers CUDA, then Apple's MPS, then CPU, based on what this
+    CTranslate2 build supports (which can differ from torch). Its own `auto` never
+    picks MPS, although that gives the same transcripts at over twice the CPU
+    speed. `default` becomes float16 where the device supports it, else float32.
+    """
+    import ctranslate2
+
+    # `get_mps_device_count` is missing from CTranslate2 builds without MPS support.
+    has_mps = getattr(ctranslate2, "get_mps_device_count", lambda: 0)() > 0
+    if device == "auto":
+        has_cuda = ctranslate2.get_cuda_device_count() > 0
+        device = "cuda" if has_cuda else "mps" if has_mps else "cpu"
+    elif device == "mps" and not has_mps:
+        device = "cpu"
+    if compute_type == "default":
+        supported = ctranslate2.get_supported_compute_types(device)
+        compute_type = "float16" if "float16" in supported else "float32"
+    return device, compute_type
+
+
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, str, str], WhisperTranscriber] = {}
 
@@ -203,17 +262,22 @@ def get_transcriber(
     """
     if device not in VALID_DEVICES:
         raise ValueError(f"unknown device {device!r}; expected one of {sorted(VALID_DEVICES)}")
-    # faster-whisper / CTranslate2 supports "cpu", "cuda", and "auto" — not
-    # Apple's "mps". Fall back to "cpu" so callers passing a resolved torch
-    # device (e.g. `ui_app.build_context` on Apple Silicon) don't crash.
-    resolved_device = "cpu" if device == "mps" else device
-    key = (model_name, resolved_device, compute_type)
+    resolved_device, resolved_type = _resolve_backend(device, compute_type)
+    key = (model_name, resolved_device, resolved_type)
     with _cache_lock:
         existing = _cache.get(key)
         if existing is not None:
             return existing
-        model = _load_model(model_name, resolved_device, compute_type)
-        transcriber = WhisperTranscriber(model_name, resolved_device, compute_type, model)
+        try:
+            model = _load_model(model_name, resolved_device, resolved_type)
+        except (RuntimeError, ValueError) as exc:
+            if resolved_device != "mps":
+                raise
+            # CTranslate2 still calls its MPS backend experimental.
+            logger.warning("could not load Whisper on MPS, using CPU instead: %s", exc)
+            resolved_device, resolved_type = _resolve_backend("cpu", compute_type)
+            model = _load_model(model_name, resolved_device, resolved_type)
+        transcriber = WhisperTranscriber(model_name, resolved_device, resolved_type, model)
         _cache[key] = transcriber
         return transcriber
 

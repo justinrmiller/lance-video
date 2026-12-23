@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from lance_video.schema import (
+    FRAMES_TABLE,
     METADATA_TABLE,
     SEGMENTS_TABLE,
     TEXT_EMBED_DIM,
@@ -15,6 +16,7 @@ from lance_video.schema import (
 )
 from lance_video.store import (
     EmbeddingModelMismatch,
+    FrameRow,
     SegmentRow,
     VideoRow,
     _list_table_names,
@@ -29,9 +31,12 @@ from lance_video.store import (
     get_video,
     get_videos_by_ids,
     read_segment_blob,
+    read_video_keyframes,
     segment_id_for,
     set_embedding_models,
     set_metadata,
+    stored_frames_per_segment,
+    upsert_frames,
     upsert_segments,
     upsert_video,
     video_id_for_path,
@@ -111,11 +116,11 @@ def _make_segment_row(
 # -- ensure_tables -----------------------------------------------------------
 
 
-def test_ensure_tables_creates_all_three(tmp_path: Path) -> None:
+def test_ensure_tables_creates_all(tmp_path: Path) -> None:
     db = connect(tmp_path / "db")
     ensure_tables(db)
     names = set(_list_table_names(db))
-    assert {VIDEOS_TABLE, SEGMENTS_TABLE, METADATA_TABLE}.issubset(names)
+    assert {VIDEOS_TABLE, SEGMENTS_TABLE, FRAMES_TABLE, METADATA_TABLE}.issubset(names)
 
 
 def test_ensure_tables_is_idempotent(tmp_path: Path) -> None:
@@ -370,6 +375,47 @@ def test_read_segment_blob_missing_id_raises(tmp_path: Path) -> None:
         read_segment_blob(tables, "nope:000000", "clip_bytes")
 
 
+def test_read_video_keyframes_ordered_scoped_and_skips_empty(tmp_path: Path) -> None:
+    tables = ensure_tables(connect(tmp_path / "db"))
+    rng = np.random.default_rng(3)
+    vid, other = "aaaa0000aaaa0000", "bbbb0000bbbb0000"
+    rows = [_make_segment_row(vid, i, rng) for i in (2, 0, 3, 1)]
+    for row in rows:
+        row.keyframe_jpeg = b"" if row.idx == 1 else f"jpeg-{row.idx}".encode()
+    upsert_segments(tables, [*rows, _make_segment_row(other, 0, rng)])
+
+    frames = read_video_keyframes(tables, vid)
+    assert [(f.idx, f.jpeg) for f in frames] == [
+        (0, b"jpeg-0"),
+        (2, b"jpeg-2"),
+        (3, b"jpeg-3"),
+    ]
+    assert frames[0].segment_id == segment_id_for(vid, 0)
+    assert read_video_keyframes(tables, "missing") == []
+
+
+def test_blob_reads_survive_concurrent_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-ingest deleting rows mid-read must not raise on stale row ids."""
+    tables = ensure_tables(connect(tmp_path / "db"))
+    rng = np.random.default_rng(5)
+    vid = "cccc0000cccc0000"
+    upsert_segments(tables, [_make_segment_row(vid, i, rng) for i in range(3)])
+    orig_to_lance = tables.segments.to_lance
+
+    def _delete_after_snapshot() -> object:
+        ds = orig_to_lance()
+        delete_video(tables, vid)
+        return ds
+
+    monkeypatch.setattr(tables.segments, "to_lance", _delete_after_snapshot)
+    assert [f.idx for f in read_video_keyframes(tables, vid)] == [0, 1, 2]
+
+    upsert_segments(tables, [_make_segment_row(vid, 0, rng, clip_payload=b"clip")])
+    assert read_segment_blob(tables, segment_id_for(vid, 0), "clip_bytes") == b"clip"
+
+
 def test_read_segment_blob_rejects_non_blob_column(tmp_path: Path) -> None:
     tables = ensure_tables(connect(tmp_path / "db"))
     with pytest.raises(ValueError):
@@ -397,6 +443,7 @@ def test_read_segment_blob_missing_or_none_blob_raises(
     class _FakeDS:
         def __init__(self, result: list[object]) -> None:
             self._result = result
+            self.scanner = orig_to_lance().scanner
 
         def take_blobs(self, _col: str, *, ids: list[int]) -> list[object]:
             return self._result
@@ -432,3 +479,40 @@ def test_remote_uri_helpers() -> None:
     local = normalize_db_path("./local.db")
     assert isinstance(local, Path)
     assert local == Path("./local.db")
+
+
+def test_open_store_sees_writes_from_another_connection(tmp_path: Path) -> None:
+    """A running UI must pick up videos ingested by a separate CLI process."""
+    reader = ensure_tables(connect(tmp_path / "db"))
+    assert reader.segments.count_rows() == 0
+    writer = ensure_tables(connect(tmp_path / "db"))
+    vid = "dddd0000dddd0000"
+    upsert_segments(writer, [_make_segment_row(vid, 0, np.random.default_rng(9))])
+    assert count_segments_for_video(reader, vid) == 1
+    assert len(read_video_keyframes(reader, vid)) == 1
+
+
+def test_delete_video_removes_only_its_extra_frames(tmp_path: Path) -> None:
+    tables = ensure_tables(connect(tmp_path / "db"))
+    rng = np.random.default_rng(4)
+    for vid in ("aaaa", "bbbb"):
+        upsert_frames(tables, [_make_frame_row(vid, 0, t, rng) for t in (0.5, 1.5)])
+    delete_video(tables, "aaaa")
+    assert tables.frames.count_rows() == 2
+    assert stored_frames_per_segment(tables, "aaaa") == 1
+    assert stored_frames_per_segment(tables, "bbbb") == 3
+
+
+def _make_frame_row(video_id: str, idx: int, t_s: float, rng: np.random.Generator) -> FrameRow:
+    return FrameRow(
+        segment_id=segment_id_for(video_id, idx),
+        video_id=video_id,
+        idx=idx,
+        start_s=float(idx * 2),
+        end_s=float((idx + 1) * 2),
+        keyframe_t_s=t_s,
+        text="",
+        frames_per_segment=3,
+        visual_embedding=_random_vec(VISION_EMBED_DIM, rng),
+        keyframe_jpeg=b"jpeg",
+    )

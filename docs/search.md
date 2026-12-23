@@ -21,7 +21,9 @@ vector-only** results (scored by cosine similarity).
 ### `visual` — SigLIP cross-modal
 `search_visual` takes exactly one of a text `query` or an `image` (PIL / bytes /
 path). The query is encoded with the SigLIP text or image tower and searched
-against `visual_embedding`. Scores are cosine similarity.
+against every sampled frame: each segment's `visual_embedding` plus any rows in
+`frames`. A segment ranks by its best-matching frame, whose time is returned as
+`SearchHit.frame_t_s`. Scores are cosine similarity.
 
 ### `multi` — weighted blend
 `search_multi` encodes the query with both e5 (→ `text_embedding`) and SigLIP
@@ -62,8 +64,8 @@ Rather than scan the whole table per query, `_fetch_video_index` fetches only th
 
 ## Indexing
 
-`ensure_indexes(tables, replace=False)` builds three indexes on `segments` and
-returns an `IndexStatus` (`ok` / `exists` / `skipped: …`):
+`ensure_indexes(tables, replace=False)` builds three indexes on `segments`, plus a
+vector index on `frames` when it has rows, and returns an `IndexStatus` (`ok` / `exists` / `skipped: …`):
 
 - **FTS** (`text_idx`) on the `text` column — required for the `text` mode's BM25
   leg; works at any row count.

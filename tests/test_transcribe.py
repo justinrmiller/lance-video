@@ -202,13 +202,56 @@ def test_transcriber_remembers_config(monkeypatch: pytest.MonkeyPatch) -> None:
     assert t.compute_type == "int8"
 
 
-def test_get_transcriber_maps_mps_to_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+def _fake_ct2(monkeypatch: pytest.MonkeyPatch, *, cuda: int = 0, mps: int = 0) -> None:
+    import ctranslate2
+
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: cuda)
+    monkeypatch.setattr(ctranslate2, "get_mps_device_count", lambda: mps, raising=False)
+    monkeypatch.setattr(
+        ctranslate2,
+        "get_supported_compute_types",
+        lambda d: {"float32", "int8"} if d == "cpu" else {"float16", "float32", "int8"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("cuda", "mps", "device", "expected"),
+    [
+        (1, 0, "auto", ("cuda", "float16")),
+        (0, 1, "auto", ("mps", "float16")),
+        (0, 0, "auto", ("cpu", "float32")),
+        (0, 1, "mps", ("mps", "float16")),
+        (0, 0, "mps", ("cpu", "float32")),
+        (0, 1, "cpu", ("cpu", "float32")),
+    ],
+)
+def test_resolves_device_and_compute_type(
+    monkeypatch: pytest.MonkeyPatch, cuda: int, mps: int, device: str, expected: tuple[str, str]
+) -> None:
+    _install_fake(monkeypatch)
+    _fake_ct2(monkeypatch, cuda=cuda, mps=mps)
+    t = get_transcriber("small.en", device)
+    assert (t.device, t.compute_type) == expected
+
+
+def test_auto_and_resolved_device_share_one_model(monkeypatch: pytest.MonkeyPatch) -> None:
     instances = _install_fake(monkeypatch)
-    t_mps = get_transcriber("small.en", "mps", "int8")
-    t_cpu = get_transcriber("small.en", "cpu", "int8")
-    assert t_mps is t_cpu
-    assert t_mps.device == "cpu"
+    _fake_ct2(monkeypatch, mps=1)
+    assert get_transcriber("small.en", "auto") is get_transcriber("small.en", "mps")
     assert len(instances) == 1
+
+
+def test_mps_load_failure_falls_back_to_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_ct2(monkeypatch, mps=1)
+
+    def _load(_name: str, device: str, _compute_type: str) -> _FakeModel:
+        if device == "mps":
+            raise RuntimeError("Metal unavailable")
+        return _FakeModel([], _FakeInfo())
+
+    monkeypatch.setattr(transcribe_mod, "_load_model", _load)
+    t = get_transcriber("small.en", "auto")
+    assert (t.device, t.compute_type) == ("cpu", "float32")
 
 
 def test_decode_audio_ffmpeg_fixture_video(fixture_video: Path) -> None:
@@ -285,6 +328,52 @@ def test_decode_audio_ffmpeg_preserves_delayed_audio_offset(tmp_path: Path) -> N
     assert rms_2_3 > 0.01
 
 
+def _write_wav(path: Path, *channels: str) -> Path:
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i"]
+        + [f"aevalsrc={'|'.join(channels)}:s=16000:d=4", "-c:a", "pcm_f32le", str(path)],
+        check=True,
+    )
+    return path
+
+
+def _rms(audio: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(audio**2)))
+
+
+TONE = "0.5*sin(440*2*PI*t)"
+TONE_RMS = 0.5 / np.sqrt(2)
+
+
+@pytest.mark.parametrize(
+    ("channels", "expected_rms"),
+    [
+        ((TONE,), TONE_RMS),
+        ((TONE, TONE), TONE_RMS),
+        ((TONE, "0"), TONE_RMS / 2),  # one-sided audio still averages
+        ((TONE, f"-{TONE}"), TONE_RMS),  # inverted channel must not cancel
+    ],
+    ids=["mono", "stereo", "one-sided", "inverted"],
+)
+def test_decode_audio_ffmpeg_downmix_level(
+    tmp_path: Path, channels: tuple[str, ...], expected_rms: float
+) -> None:
+    audio = _decode_audio_ffmpeg(_write_wav(tmp_path / "a.wav", *channels))
+    assert audio is not None
+    assert audio.dtype == np.float32 and audio.shape == (64_000,)
+    assert _rms(audio) == pytest.approx(expected_rms, rel=0.02)
+
+
+def test_decode_audio_ffmpeg_recovers_partly_inverted_audio(tmp_path: Path) -> None:
+    # In phase for 2 s, inverted afterwards.
+    flipped = f"if(lt(t\\,2)\\,1\\,-1)*{TONE}"
+    audio = _decode_audio_ffmpeg(_write_wav(tmp_path / "a.wav", TONE, flipped))
+    assert audio is not None
+    for second in range(4):
+        level = _rms(audio[second * 16_000 : (second + 1) * 16_000])
+        assert level == pytest.approx(TONE_RMS, rel=0.02)
+
+
 def test_decode_audio_ffmpeg_errors_and_empty_output(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -294,7 +383,7 @@ def test_decode_audio_ffmpeg_errors_and_empty_output(
         _decode_audio_ffmpeg(corrupt)
 
     # Empty decoded stdout returns None cleanly.
-    monkeypatch.setattr(transcribe_mod, "_has_audio_stream", lambda _p: True)
+    monkeypatch.setattr(transcribe_mod, "_audio_channel_count", lambda _p: 2)
     monkeypatch.setattr(
         transcribe_mod.subprocess,
         "run",

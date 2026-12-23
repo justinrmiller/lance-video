@@ -19,6 +19,8 @@ A `Stage` (see `stages.py`) is any object with:
 
 ```python
 name: str
+
+
 def is_ready(self, ctx: PipelineContext) -> bool: ...
 def run(self, ctx: PipelineContext) -> StageResult: ...
 ```
@@ -28,7 +30,7 @@ The driver loop is deliberately simple:
 ```python
 for stage in chain:
     if not stage.is_ready(ctx):
-        break          # first not-ready stage ends the run for this video
+        break  # first not-ready stage ends the run for this video
     stage.run(ctx)
 ```
 
@@ -43,29 +45,30 @@ in a stage is caught per-video by `process_video` and reported as a failed
 | # | Stage | What it does | Writes to context |
 |---|---|---|---|
 | 1 | `ProbeStage` | `ffprobe` the file; run the idempotency check. | `ctx.meta`, maybe `ctx.skipped` |
-| 2 | `TranscribeStage` | faster-whisper with word timestamps. | `ctx.transcript` |
-| 3 | `SegmentStage` | `compute_segments` → windows; map transcript text into each window; pick each keyframe time. | `ctx.segments` |
+| 2 | `TranscribeStage` | Decode to 16 kHz mono (falling back to the louder channel wherever a stereo mix would cancel out), then faster-whisper with word timestamps. | `ctx.transcript` |
+| 3 | `SegmentStage` | `compute_segments` → windows; map transcript text into each window; pick each frame time (`frames_per_segment`). | `ctx.segments` |
 | 4 | `ClipStage` | Extract a **precise** MP4 clip per segment. | `s.clip_bytes` |
-| 5 | `FrameStage` | Extract the keyframe JPEG + PIL image per segment. | `s.keyframe_jpeg`, `s.frame_image` |
+| 5 | `FrameStage` | Extract the keyframe JPEG + PIL image per segment, plus any extra frames. | `s.keyframe_jpeg`, `s.frame_image` |
 | 6 | `EmbedTextStage` | e5 `encode_passages` over segment texts. | `s.text_embedding` |
-| 7 | `EmbedVisionStage` | SigLIP `encode_images` over keyframes. | `s.visual_embedding` |
+| 7 | `EmbedVisionStage` | SigLIP `encode_images` over every sampled frame. | `s.visual_embedding` |
 | 8 | `WriteStage` | Build `SegmentRow`s + `VideoRow` and upsert segments before the video row. | LanceDB |
 
 The embed stages assert the returned vector count matches the segment count,
 `SegmentStage` rejects zero-duration videos that produce no segments, and
 `WriteStage` only fires once every segment has a clip, a keyframe, and both
-embeddings — writing segments before the `videos` row so a segment failure never
-leaves an orphan entry that would cause future ingests to skip the file.
+embeddings. It removes any earlier version of the video first, then writes extra
+frames, segments, and finally the `videos` row, so a failure partway never leaves
+an entry that would cause future ingests to skip the file.
 
 ## Idempotency
 
 `ProbeStage` computes `video_id_for_path` and looks for an existing `videos`
 row. If one exists **and** its `segment_seconds` / `overlap_seconds` match the
 current config (`math.isclose(..., rel_tol=1e-5, abs_tol=1e-5)` to absorb
-`float32` round-trip error), the video is marked `skipped` and downstream
-stages no-op. If the segmentation config differs, it re-segments (the
-`upsert_segments` delete-then-add is scoped per `video_id`, so stale rows are
-cleaned up). `--force` bypasses the skip entirely.
+`float32` round-trip error) **and** it was sampled with the same
+`frames_per_segment`, the video is marked `skipped` and downstream stages no-op.
+If any of those differ, the video is processed again and its old rows replaced.
+`--force` bypasses the skip entirely.
 
 ## Segmentation
 

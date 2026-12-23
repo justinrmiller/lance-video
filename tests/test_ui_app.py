@@ -2,31 +2,38 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Any
 
+import gradio as gr
 import pytest
 from PIL import Image
 
 from lance_video import store
 from lance_video.config import Config, FrameSamplingConfig, SegmentationConfig
 from lance_video.pipeline import process_video
+from lance_video.search import SearchHit
 from lance_video.ui_app import (
     DISCOVER_COLUMNS,
     SEARCH_RESULT_COLUMNS,
     SEGMENTS_COLUMNS,
     VIDEOS_COLUMNS,
     AppContext,
-    _hit_to_state,
+    IngestProgress,
+    SegmentMedia,
     _result_row,
+    build_app,
     build_context,
     db_stats_markdown,
     delete_video_action,
     discover_for_table,
+    keyframe_gallery,
     list_segments_for_video,
     list_videos,
     play_clip,
     rebuild_indexes_action,
     run_ingest_streaming,
     run_search,
+    segment_media,
 )
 from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
 
@@ -61,6 +68,20 @@ def ctx(tmp_path: Path, fixture_video: Path) -> AppContext:
     )
 
 
+def _hit(segment_id: str) -> SearchHit:
+    return SearchHit(
+        segment_id=segment_id,
+        video_id=segment_id.partition(":")[0],
+        source_path="/a.mp4",
+        relative_path="a.mp4",
+        idx=0,
+        start_s=0.0,
+        end_s=2.0,
+        text="hi",
+        score=0.5,
+    )
+
+
 # -- run_search --------------------------------------------------------------
 
 
@@ -80,16 +101,7 @@ def test_run_search_text(ctx: AppContext) -> None:
         assert isinstance(row[1], float)
         assert row[2]  # path is non-empty
         assert row[3].count(":") == 4  # HH:MM:SS–HH:MM:SS time range
-    for h in raw:
-        assert set(h.keys()) >= {
-            "segment_id",
-            "video_id",
-            "start_s",
-            "end_s",
-            "score",
-            "source_path",
-            "relative_path",
-        }
+    assert all(h.segment_id and h.source_path for h in raw)
 
 
 def test_run_search_visual_text_query(ctx: AppContext) -> None:
@@ -110,7 +122,7 @@ def test_run_search_multi_blends(ctx: AppContext) -> None:
     assert len(rows) == 4
     for h in raw:
         # Multi mode tags both sources in the components dict.
-        comps = h["components"]
+        comps = h.components
         assert "text" in comps or "visual" in comps
 
 
@@ -139,7 +151,7 @@ def test_run_search_sql_filter_passes_through(ctx: AppContext) -> None:
     # Filter restricts to segments idx 3 and 4 → 2 rows total.
     assert len(raw) <= 2
     for h in raw:
-        assert h["idx"] >= 3
+        assert h.idx >= 3
 
 
 # -- play_clip ---------------------------------------------------------------
@@ -172,33 +184,7 @@ def test_play_clip_no_selection_returns_none(ctx: AppContext) -> None:
 # -- helpers -----------------------------------------------------------------
 
 
-def test_hit_to_state_round_trip_keys() -> None:
-    from lance_video.search import SearchHit
-
-    hit = SearchHit(
-        segment_id="x:000000",
-        video_id="x",
-        source_path="/a.mp4",
-        relative_path="a.mp4",
-        idx=0,
-        start_s=0.0,
-        end_s=2.0,
-        text="hi",
-        score=0.5,
-        components={"text": 0.5},
-    )
-    state = _hit_to_state(hit)
-    assert state["segment_id"] == "x:000000"
-    assert state["components"] == {"text": 0.5}
-    # Must be JSON/pickle clean (no numpy / non-primitive types).
-    import json
-
-    json.dumps(state)
-
-
 def test_result_row_format() -> None:
-    from lance_video.search import SearchHit
-
     hit = SearchHit(
         segment_id="x:000000",
         video_id="x",
@@ -270,27 +256,109 @@ def test_list_videos_shape_and_segment_count(ctx: AppContext) -> None:
     assert len(rows) == 1
     row = rows[0]
     for col in VIDEOS_COLUMNS:
-        assert col in row, f"missing column {col}"
+        assert hasattr(row, col), f"missing column {col}"
     # The fixture video is 10 s segmented at 2 s with no tail merge → 5 segments.
-    assert row["segments"] == 5
-    assert row["duration_s"] == pytest.approx(10.0, abs=0.1)
-    assert row["width"] == 320 and row["height"] == 240
-    assert row["size_mb"] > 0
+    assert row.segments == 5
+    assert row.duration_s == pytest.approx(10.0, abs=0.1)
+    assert row.width == 320 and row.height == 240
+    assert row.size_mb > 0
 
 
 def test_list_segments_for_video(ctx: AppContext) -> None:
     vids = list_videos(ctx.tables)
-    rows = list_segments_for_video(ctx.tables, vids[0]["video_id"])
+    rows = list_segments_for_video(ctx.tables, vids[0].video_id)
     assert len(rows) == 5
     for r in rows:
         for col in SEGMENTS_COLUMNS:
-            assert col in r
+            assert hasattr(r, col)
     # Ordered by idx ascending.
-    assert [r["idx"] for r in rows] == [0, 1, 2, 3, 4]
+    assert [r.idx for r in rows] == [0, 1, 2, 3, 4]
 
 
 def test_list_segments_for_unknown_video_id(ctx: AppContext) -> None:
     assert list_segments_for_video(ctx.tables, "no-such-id") == []
+
+
+def test_keyframe_gallery_lists_frames_in_order(ctx: AppContext) -> None:
+    vid = list_videos(ctx.tables)[0].video_id
+    frames = keyframe_gallery(ctx.tables, vid)
+    assert [f.segment_id for f in frames] == [store.segment_id_for(vid, i) for i in range(5)]
+    assert frames[1].caption == "#1 · 00:00:03"
+    for f in frames:
+        assert Path(f.path).read_bytes() == store.read_segment_blob(
+            ctx.tables, f.segment_id, "keyframe_jpeg"
+        )
+    # Re-opening the same video reuses the same files.
+    assert keyframe_gallery(ctx.tables, vid) == frames
+
+
+def test_keyframe_gallery_unknown_video(ctx: AppContext) -> None:
+    assert keyframe_gallery(ctx.tables, "no-such-id") == []
+
+
+def test_segment_media_returns_clip_and_keyframe(ctx: AppContext) -> None:
+    vid = list_videos(ctx.tables)[0].video_id
+    media = segment_media(ctx.tables, store.segment_id_for(vid, 2))
+    assert media.clip_path is not None and media.keyframe_path is not None
+    assert b"ftyp" in Path(media.clip_path).read_bytes()[:64]
+    with Image.open(media.keyframe_path) as img:
+        assert img.format == "JPEG"
+    assert segment_media(ctx.tables, "gone:000000") == SegmentMedia(None, None)
+
+
+def _handler(demo: Any, name: str) -> Any:
+    return next(fn.fn for fn in demo.fns.values() if fn.name == name)
+
+
+def _select(index: Any, row_value: list[Any] | None = None) -> gr.SelectData:
+    return gr.SelectData(None, {"index": index, "value": None, "row_value": row_value})
+
+
+def test_database_drilldown_handlers(ctx: AppContext) -> None:
+    demo = build_app(ctx)
+    vid = list_videos(ctx.tables)[0].video_id
+
+    selected, segs, frames, frame_ids, clip, frame = _handler(demo, "_on_video_select")(
+        [[vid]], _select([0, 0])
+    )
+    assert selected == vid
+    assert len(segs) == len(frames["value"]) == len(frame_ids) == 5
+    assert frames["selected_index"] is None  # drop the previous video's highlight
+    assert clip["value"] is None and frame["value"] is None
+
+    on_frame = _handler(demo, "_on_frame_select")
+    clip, frame = on_frame(frame_ids, _select(3))
+    assert clip["value"].endswith(".mp4") and frame["value"].endswith(".jpg")
+    assert clip["label"] == "Clip · segment #3"
+    assert "value" not in on_frame(frame_ids, _select(99))[0]
+
+    # Sorted table: the clicked row's `idx` cell wins over its display position.
+    on_segment = _handler(demo, "_on_segment_select")
+    clip, _ = on_segment(vid, _select([0, 3], [4, 8.0, 10.0, "text"]))
+    assert clip["label"] == "Clip · segment #4"
+    assert "value" not in on_segment("", _select([0, 0], [4, 8.0, 10.0, "text"]))[0]
+
+    cleared = _handler(demo, "_on_video_select")([[vid]], _select([7, 0]))
+    assert cleared[:2] == ("", []) and cleared[2]["value"] == [] and cleared[3] == []
+
+
+def test_database_delete_clears_drilldown_only_on_success(ctx: AppContext) -> None:
+    demo = build_app(ctx)
+    vid = list_videos(ctx.tables)[0].video_id
+    on_delete = _handler(demo, "_on_delete_video")
+    n_outputs = next(len(f.outputs) for f in demo.fns.values() if f.name == "_on_delete_video")
+
+    refused = on_delete(vid, False)
+    assert len(refused) == n_outputs
+    assert all("value" not in update for update in refused[4:])
+
+    deleted = on_delete(vid, True)
+    assert len(deleted) == n_outputs
+    assert deleted[0].startswith("deleted ")
+    assert deleted[1] is False
+    assert deleted[3:6] == ([], "", [])
+    assert deleted[6]["value"] == [] and deleted[7] == []
+    assert deleted[8]["value"] is None and deleted[9]["value"] is None
 
 
 def test_list_videos_and_segments_round_float32_noise(fresh_ctx: AppContext) -> None:
@@ -335,12 +403,12 @@ def test_list_videos_and_segments_round_float32_noise(fresh_ctx: AppContext) -> 
         ],
     )
     vrows = list_videos(fresh_ctx.tables)
-    assert vrows[0]["duration_s"] == 30.4
-    assert vrows[0]["fps"] == 29.97
-    assert vrows[0]["segment_seconds"] == 30.4
+    assert vrows[0].duration_s == 30.4
+    assert vrows[0].fps == 29.97
+    assert vrows[0].segment_seconds == 30.4
     srows = list_segments_for_video(fresh_ctx.tables, "f32vid")
-    assert srows[0]["start_s"] == 0.1
-    assert srows[0]["end_s"] == 30.4
+    assert srows[0].start_s == 0.1
+    assert srows[0].end_s == 30.4
 
 
 def test_db_stats_markdown_contains_key_facts(ctx: AppContext) -> None:
@@ -352,7 +420,7 @@ def test_db_stats_markdown_contains_key_facts(ctx: AppContext) -> None:
 
 
 def test_delete_video_action_requires_confirm(ctx: AppContext) -> None:
-    vid = list_videos(ctx.tables)[0]["video_id"]
+    vid = list_videos(ctx.tables)[0].video_id
     status = delete_video_action(ctx.tables, vid, confirm=False)
     assert "confirmation required" in status.lower()
     # Row must still be there.
@@ -362,7 +430,7 @@ def test_delete_video_action_requires_confirm(ctx: AppContext) -> None:
 def test_delete_video_action_with_confirm_removes_row_and_segments(
     ctx: AppContext,
 ) -> None:
-    vid = list_videos(ctx.tables)[0]["video_id"]
+    vid = list_videos(ctx.tables)[0].video_id
     assert ctx.tables.videos.count_rows() == 1
     assert ctx.tables.segments.count_rows() == 5
 
@@ -406,8 +474,8 @@ def test_discover_for_table_finds_videos(tmp_path: Path, fixture_video: Path) ->
     assert len(rows) == 2
     for r in rows:
         for col in DISCOVER_COLUMNS:
-            assert col in r
-        assert r["size_mb"] > 0
+            assert hasattr(r, col)
+        assert r.size_mb > 0
 
 
 def test_discover_for_table_respects_exclude(tmp_path: Path, fixture_video: Path) -> None:
@@ -417,7 +485,7 @@ def test_discover_for_table_respects_exclude(tmp_path: Path, fixture_video: Path
     shutil.copy(fixture_video, root / "drop_me.mp4")
 
     rows = discover_for_table(root, exclude=("*drop*",))
-    names = [r["name"] for r in rows]
+    names = [r.name for r in rows]
     assert "keep.mp4" in names
     assert "drop_me.mp4" not in names
 
@@ -434,7 +502,7 @@ def test_discover_for_table_file_argument(tmp_path: Path, fixture_video: Path) -
     shutil.copy(fixture_video, target)
     rows = discover_for_table(target)
     assert len(rows) == 1
-    assert rows[0]["name"] == "one.mp4"
+    assert rows[0].name == "one.mp4"
 
 
 # -- ingest streaming --------------------------------------------------------
@@ -473,7 +541,7 @@ def test_run_ingest_streaming_processes_each_video(
 
     progress_values: list[float] = []
     last_log = ""
-    for prog, log in run_ingest_streaming(
+    for update in run_ingest_streaming(
         fresh_ctx,
         root,
         segment_seconds=2.0,
@@ -481,8 +549,8 @@ def test_run_ingest_streaming_processes_each_video(
         frame_max_long_edge=128,
         frame_jpeg_quality=60,
     ):
-        progress_values.append(prog)
-        last_log = log
+        progress_values.append(update.fraction)
+        last_log = update.log
 
     # Final progress is 1.0, and there's a yield per video plus the bookend pair.
     assert progress_values[-1] == 1.0
@@ -501,14 +569,14 @@ def test_run_ingest_streaming_no_match(fresh_ctx: AppContext, tmp_path: Path) ->
     empty.mkdir()
     yields = list(run_ingest_streaming(fresh_ctx, empty, segment_seconds=2.0))
     assert yields
-    final_prog, final_log = yields[-1]
+    final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert final_prog == 1.0
     assert "no videos matched" in final_log
 
 
 def test_run_ingest_streaming_missing_root(fresh_ctx: AppContext, tmp_path: Path) -> None:
     yields = list(run_ingest_streaming(fresh_ctx, tmp_path / "absent", segment_seconds=2.0))
-    final_prog, final_log = yields[-1]
+    final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert final_prog == 1.0
     assert "does not exist" in final_log
 
@@ -527,10 +595,10 @@ def test_run_ingest_streaming_skip_on_re_run(
 
     # Second run with same config skips.
     last_log = ""
-    for _prog, log in run_ingest_streaming(
+    for update in run_ingest_streaming(
         fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False
     ):
-        last_log = log
+        last_log = update.log
     assert "skip" in last_log.lower()
     assert "skipped=1" in last_log
 
@@ -545,10 +613,10 @@ def test_run_ingest_streaming_force_reingests(
     for _ in run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False):
         pass
     last_log = ""
-    for _prog, log in run_ingest_streaming(
+    for update in run_ingest_streaming(
         fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False, force=True
     ):
-        last_log = log
+        last_log = update.log
     assert "succeeded=1" in last_log
 
 
@@ -595,8 +663,6 @@ def test_app_context_get_transcriber_delegates(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_result_row_truncates_long_text() -> None:
-    from lance_video.search import SearchHit
-
     hit = SearchHit(
         segment_id="x:000000",
         video_id="x",
@@ -619,7 +685,7 @@ def test_play_clip_missing_blob_returns_none(
         raise KeyError("gone")
 
     monkeypatch.setattr(store, "read_segment_blob", _missing)
-    assert play_clip(ctx, [{"segment_id": "v:000000"}], 0) is None
+    assert play_clip(ctx, [_hit("v:000000")], 0) is None
 
 
 def test_list_videos_empty_and_sorted(
@@ -634,7 +700,7 @@ def test_list_videos_empty_and_sorted(
     for _ in run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, merge_short_tail=False):
         pass
     rows = list_videos(fresh_ctx.tables)
-    assert [r["relative_path"] for r in rows] == ["a.mp4", "z.mp4"]
+    assert [r.relative_path for r in rows] == ["a.mp4", "z.mp4"]
 
 
 def test_discover_for_table_edge_cases(
@@ -648,7 +714,7 @@ def test_discover_for_table_edge_cases(
     shutil.copy(fixture_video, one)
     single_rows = discover_for_table(one)
     assert len(single_rows) == 1
-    assert single_rows[0]["relative_path"] == "one.mp4"
+    assert single_rows[0].relative_path == "one.mp4"
 
     orig_stat = Path.stat
 
@@ -659,21 +725,21 @@ def test_discover_for_table_edge_cases(
 
     monkeypatch.setattr(Path, "stat", _boom_stat)
     rows = discover_for_table(one)
-    assert rows[0]["size_mb"] == 0.0
+    assert rows[0].size_mb == 0.0
 
 
 def test_run_ingest_streaming_blank_and_invalid_config(
     fresh_ctx: AppContext, tmp_path: Path
 ) -> None:
-    assert list(run_ingest_streaming(fresh_ctx, Path("   "))) == [(1.0, "no path provided")]
+    assert list(run_ingest_streaming(fresh_ctx, Path("   "))) == [
+        IngestProgress(1.0, "no path provided")
+    ]
 
     root = tmp_path / "vids"
     root.mkdir()
-    prog, log = list(
-        run_ingest_streaming(fresh_ctx, root, segment_seconds=5.0, overlap_seconds=5.0)
-    )[-1]
-    assert prog == 1.0
-    assert "invalid config:" in log
+    last = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=5.0, overlap_seconds=5.0))[-1]
+    assert last.fraction == 1.0
+    assert "invalid config:" in last.log
 
 
 def test_run_ingest_streaming_globs_mismatch_and_failure(
@@ -686,7 +752,7 @@ def test_run_ingest_streaming_globs_mismatch_and_failure(
     (root / "bad.mp4").write_bytes(b"not a video")
 
     last_log = ""
-    for _p, log in run_ingest_streaming(
+    for update in run_ingest_streaming(
         fresh_ctx,
         root,
         segment_seconds=2.0,
@@ -694,16 +760,16 @@ def test_run_ingest_streaming_globs_mismatch_and_failure(
         include=("*.mp4",),
         exclude=("*skip*",),
     ):
-        last_log = log
+        last_log = update.log
     assert "succeeded=1" in last_log
     assert "failed=1" in last_log
     assert "FAILED" in last_log
 
     # Different embedder model on populated store aborts before transcribing.
     fresh_ctx.text_embedder.model_name = "other-e5"
-    prog, msg = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0))[-1]
-    assert prog == 1.0
-    assert "ingest aborted:" in msg
+    last = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0))[-1]
+    assert last.fraction == 1.0
+    assert "ingest aborted:" in last.log
 
 
 def test_build_app_empty_db(fresh_ctx: AppContext) -> None:
@@ -805,7 +871,7 @@ def test_play_clip_empty_blob_returns_none(
     ctx: AppContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(store, "read_segment_blob", lambda *_a, **_kw: b"")
-    assert play_clip(ctx, [{"segment_id": "v:000000"}], 0) is None
+    assert play_clip(ctx, [_hit("v:000000")], 0) is None
 
 
 def test_run_ingest_streaming_forwards_min_tail_seconds(
@@ -845,9 +911,9 @@ def test_run_ingest_streaming_emits_verbose_stage_progress(
             frame_jpeg_quality=60,
         )
     )
-    progress_values = [p for p, _ in yields]
+    progress_values = [u.fraction for u in yields]
     assert any(0.0 < p < 1.0 for p in progress_values)
-    final_log = yields[-1][1]
+    final_log = yields[-1].log
     assert "config:" in final_log
     assert "whisper ready" in final_log
     assert "[1/1] a.mp4" in final_log
@@ -901,7 +967,7 @@ def test_run_ingest_streaming_cancel_before_and_during_whisper(
     pre_ev.set()
     yields = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, cancel_event=pre_ev))
     assert not called
-    final_prog, final_log = yields[-1]
+    final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert final_prog == 0.0
     assert "cancelled before loading whisper model" in final_log
     assert "cancelled — succeeded=0" in final_log
@@ -915,7 +981,7 @@ def test_run_ingest_streaming_cancel_before_and_during_whisper(
 
     fresh_ctx.get_transcriber = _cancel_while_loading  # type: ignore[method-assign]
     yields2 = list(run_ingest_streaming(fresh_ctx, root, segment_seconds=2.0, cancel_event=mid_ev))
-    prog2, log2 = yields2[-1]
+    prog2, log2 = yields2[-1].fraction, yields2[-1].log
     assert prog2 == 0.0
     assert "whisper ready" in log2
     assert "[1/1]" not in log2
@@ -958,7 +1024,7 @@ def test_run_ingest_streaming_cancel_mid_video_indexes_completed(
             cancel_event=ev,
         )
     )
-    final_prog, final_log = yields[-1]
+    final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert 0.0 < final_prog < 1.0
     assert fresh_ctx.tables.videos.count_rows() == 1
     assert "— cancelled" in final_log
@@ -1001,7 +1067,7 @@ def test_run_ingest_streaming_cancel_during_write_completes_video(
             cancel_event=ev,
         )
     )
-    final_prog, final_log = yields[-1]
+    final_prog, final_log = yields[-1].fraction, yields[-1].log
     assert 0.0 < final_prog < 1.0
     assert fresh_ctx.tables.videos.count_rows() == 1
     assert "[2/2]" not in final_log

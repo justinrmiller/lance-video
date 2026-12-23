@@ -23,10 +23,11 @@ uv run lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.
 | `--min-tail-seconds` | `5.0` | Threshold for the tail merge. |
 | `--sentence-snap-tolerance` | `0.0` | Snap window edges to sentence ends within this many seconds (`0` = off). |
 | `--frame-position` | `0.5` | Keyframe position within a window (`0`=start, `1`=end); clamped. |
+| `--frames-per-segment` | `1` | Frames stored and visually indexed per segment (1–12). Above 1 they are spread evenly and the main keyframe is the one nearest `--frame-position`. Changing it re-ingests. |
 | `--frame-jpeg-quality` | `85` | Keyframe JPEG quality. |
 | `--frame-max-long-edge` | `512` | Downscale keyframe long edge to this. |
 | `--workers` | `1` | Reserved; ingest is currently sequential. |
-| `--device` | `auto` | `auto` / `cuda` / `mps` / `cpu`. |
+| `--device` | `auto` | `auto` / `cuda` / `mps` / `cpu`. Applies to Whisper and both embedders. |
 | `--whisper-model` | `small.en` | faster-whisper checkpoint. |
 | `--text-embed-model` | e5-instruct | Must match the store's model unless `--force`. |
 | `--vision-embed-model` | siglip2-so400m | Must match the store's model unless `--force`. |
@@ -105,7 +106,7 @@ and unit-tested without Gradio (`tests/test_ui_app.py`).
   **SQL filter**.
 - Results render as a **table** (`gr.Dataframe`, columns `# · score · path ·
   time · text`) **below** the video player. `run_search` returns `(table_rows,
-  raw_hits)`; the raw hits are stashed in a `gr.State`.
+  raw_hits)`; the raw hits (`SearchHit`s) are stashed in a `gr.State`.
 - **Click a row** → `results_table.select` → `_on_select` resolves the row index
   against the stashed hits and `play_clip` streams that segment's `clip_bytes`
   into the `gr.Video` player above the table.
@@ -115,15 +116,16 @@ Runs the full pipeline from the browser. Point at a directory (or single file;
 defaults to `./videos`), set case-insensitive include / exclude globs, **Discover**
 to preview matches, tune the segmentation sliders (including `min_tail_seconds`)
 and frame sliders, then **Run ingest** — a streaming generator yields
-`(progress, log)` as each stage starts and finishes. **Cancel** sets a
+`IngestProgress` updates as each stage starts and finishes. **Cancel** sets a
 cooperative cancellation flag so the run stops cleanly mid-run before writing
 the in-flight video while keeping already-completed videos indexed. The Whisper
 transcriber loads lazily on first run; the search embedders load at app start.
 
 ### Database tab
 Auto-refreshes when you switch to it. Shows stats markdown (counts, embedding
-models, indexes); a videos dataframe (click a row to drill into its segments);
-a **Rebuild indexes** button (updates stats); and a collapsed "Danger zone" that
+models, indexes); a videos dataframe (click a row to load that video's keyframe
+gallery and segments table); a clip player and full keyframe side by side (click
+a gallery frame or a segment row to fill both from the stored blobs); a **Rebuild indexes** button (updates stats); and a collapsed "Danger zone" that
 deletes the selected video and its segments behind an "I understand" checkbox.
 
 ### Guide tab

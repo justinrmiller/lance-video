@@ -489,14 +489,14 @@ def test_ensure_indexes_branches_with_fake_table() -> None:
         existing=["text_embedding_idx", "visual_embedding_idx"],
         fail_fts=True,
     )
-    st = ensure_indexes(SimpleNamespace(segments=fake_existing))  # type: ignore[arg-type]
+    st = ensure_indexes(SimpleNamespace(segments=fake_existing, frames=_FakeSegments(0)))  # type: ignore[arg-type]
     assert st.fts_text.startswith("skipped: fts fail")
     assert st.vec_text == "exists"
     assert st.vec_visual == "exists"
 
     # 256 <= n < 100_000 builds IvfFlat.
     fake_flat = _FakeSegments(500)
-    st_flat = ensure_indexes(SimpleNamespace(segments=fake_flat))  # type: ignore[arg-type]
+    st_flat = ensure_indexes(SimpleNamespace(segments=fake_flat, frames=_FakeSegments(0)))  # type: ignore[arg-type]
     assert st_flat.fts_text == "ok"
     assert st_flat.vec_text == "ok"
     assert st_flat.vec_visual == "ok"
@@ -505,7 +505,7 @@ def test_ensure_indexes_branches_with_fake_table() -> None:
 
     # n >= 100_000 builds IvfPq.
     fake_pq = _FakeSegments(100_000)
-    st_pq = ensure_indexes(SimpleNamespace(segments=fake_pq))  # type: ignore[arg-type]
+    st_pq = ensure_indexes(SimpleNamespace(segments=fake_pq, frames=_FakeSegments(0)))  # type: ignore[arg-type]
     assert st_pq.vec_text == "ok"
     assert st_pq.vec_visual == "ok"
     pq_cfgs = [cfg for col, cfg, _ in fake_pq.configs if col != "text"]
@@ -513,7 +513,7 @@ def test_ensure_indexes_branches_with_fake_table() -> None:
 
     # Residual vector index error reports skipped.
     fake_fail = _FakeSegments(500, fail_vec=True)
-    st_fail = ensure_indexes(SimpleNamespace(segments=fake_fail))  # type: ignore[arg-type]
+    st_fail = ensure_indexes(SimpleNamespace(segments=fake_fail, frames=_FakeSegments(0)))  # type: ignore[arg-type]
     assert st_fail.vec_text.startswith("skipped: vec fail")
     assert st_fail.vec_visual.startswith("skipped: vec fail")
 
@@ -575,3 +575,74 @@ def test_search_multi_skips_zero_weight_encoder(ingested_db: store.StoreTables) 
     )
     assert visual_only
     assert all("text" not in h.components for h in visual_only)
+
+
+def test_visual_search_ranks_segments_by_best_frame(tmp_path: Path) -> None:
+    import numpy as np
+
+    from lance_video.schema import TEXT_EMBED_DIM, VISION_EMBED_DIM
+
+    def vec(cos: float) -> list[float]:
+        v = [0.0] * VISION_EMBED_DIM
+        v[0], v[1] = cos, (1 - cos * cos) ** 0.5
+        return v
+
+    class _Embedder:
+        def encode_text(self, _text: str) -> np.ndarray:
+            return np.array(vec(1.0), dtype=np.float32)
+
+    tables = store.ensure_tables(store.connect(tmp_path / "db"))
+    # Main keyframes favor segment 1, but a brief moment in segment 0 fits best.
+    mains = {0: 0.1, 1: 0.6, 2: 0.5}
+    extras = {0: [(1.0, 0.2), (9.0, 0.95)], 1: [(11.0, 0.55), (19.0, 0.3)]}
+    store.upsert_segments(
+        tables,
+        [
+            store.SegmentRow(
+                segment_id=store.segment_id_for("v", i),
+                video_id="v",
+                idx=i,
+                start_s=i * 10.0,
+                end_s=i * 10.0 + 10,
+                keyframe_t_s=i * 10.0 + 5,
+                text="words",
+                text_embedding=[1.0] + [0.0] * (TEXT_EMBED_DIM - 1),
+                visual_embedding=vec(cos),
+                clip_bytes=b"clip",
+                keyframe_jpeg=b"jpeg",
+            )
+            for i, cos in mains.items()
+        ],
+    )
+    store.upsert_frames(
+        tables,
+        [
+            store.FrameRow(
+                segment_id=store.segment_id_for("v", i),
+                video_id="v",
+                idx=i,
+                start_s=i * 10.0,
+                end_s=i * 10.0 + 10,
+                keyframe_t_s=t,
+                text="words",
+                frames_per_segment=3,
+                visual_embedding=vec(cos),
+                keyframe_jpeg=b"jpeg",
+            )
+            for i, found in extras.items()
+            for t, cos in found
+        ],
+    )
+
+    hits = search_visual(tables, _Embedder(), query="x", limit=10)  # type: ignore[arg-type]
+    assert [(h.idx, h.frame_t_s) for h in hits] == [(0, 9.0), (1, 15.0), (2, 25.0)]
+    assert hits[0].score == pytest.approx(0.95, abs=1e-3)
+    top = search_visual(
+        tables,
+        _Embedder(),  # type: ignore[arg-type]
+        query="x",
+        limit=1,
+        sql_filter="start_s >= 10 AND text LIKE '%words%'",
+    )
+    assert [h.idx for h in top] == [1]
+    assert db_info(tables).frames == 7

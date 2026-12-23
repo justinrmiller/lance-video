@@ -8,6 +8,7 @@ import typer
 from lance_video import discovery, pipeline, search, store
 from lance_video.config import (
     DEFAULT_INCLUDE,
+    MAX_FRAMES_PER_SEGMENT,
     Config,
     FrameSamplingConfig,
     SegmentationConfig,
@@ -58,6 +59,13 @@ def ingest(
     ),
     sentence_snap_tolerance: float = typer.Option(0.0, "--sentence-snap-tolerance"),
     frame_position: float = typer.Option(0.5, "--frame-position"),
+    frames_per_segment: int = typer.Option(
+        1,
+        "--frames-per-segment",
+        min=1,
+        max=MAX_FRAMES_PER_SEGMENT,
+        help="Frames sampled and visually indexed per segment; more than 1 are spread evenly.",
+    ),
     frame_jpeg_quality: int = typer.Option(85, "--frame-jpeg-quality"),
     frame_max_long_edge: int = typer.Option(512, "--frame-max-long-edge"),
     workers: int = typer.Option(1, "--workers", min=1),
@@ -86,6 +94,7 @@ def ingest(
             ),
             frames=FrameSamplingConfig(
                 position=frame_position,
+                frames_per_segment=frames_per_segment,
                 jpeg_quality=frame_jpeg_quality,
                 max_long_edge=frame_max_long_edge,
             ),
@@ -279,6 +288,8 @@ def search_cmd(
             snippet = snippet[:117] + "..."
         path = hit.relative_path or hit.source_path
         typer.echo(f"{rank}. [{hit.score:.3f}] {path} @ {hit.time_range()}")
+        if hit.frame_t_s is not None:
+            typer.echo(f"   frame: {search.format_timestamp(hit.frame_t_s)}")
         if snippet:
             typer.echo(f'   "{snippet}"')
         typer.echo(f"   open: {hit.deep_link()}")
@@ -297,6 +308,7 @@ def info_cmd(
     typer.echo(f"db: {info.db_path}")
     typer.echo(f"videos:   {info.videos}")
     typer.echo(f"segments: {info.segments}")
+    typer.echo(f"frames:   {info.frames}")
     typer.echo("embedding models:")
     typer.echo(f"  text:   {info.text_embed_model or '(not set)'}")
     typer.echo(f"  vision: {info.vision_embed_model or '(not set)'}")
@@ -320,6 +332,7 @@ def reindex_cmd(
     typer.echo(f"fts_text:           {status.fts_text}")
     typer.echo(f"vec_text_embedding: {status.vec_text}")
     typer.echo(f"vec_visual_embed:   {status.vec_visual}")
+    typer.echo(f"vec_frames:         {status.vec_frames}")
 
 
 @app.command("ui")

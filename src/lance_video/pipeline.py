@@ -273,7 +273,8 @@ def _build_indexes(tables: StoreTables) -> str:
 
     status = search_mod.ensure_indexes(tables, replace=False)
     summary = (
-        f"fts_text={status.fts_text} vec_text={status.vec_text} vec_visual={status.vec_visual}"
+        f"fts_text={status.fts_text} vec_text={status.vec_text} "
+        f"vec_visual={status.vec_visual} vec_frames={status.vec_frames}"
     )
     logger.info("auto-index: %s", summary)
     return summary

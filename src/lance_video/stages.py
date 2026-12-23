@@ -17,16 +17,30 @@ from lance_video.embed_vision import SigLIPEmbedder
 from lance_video.models import IngestCancelled, Transcript, VideoMeta
 from lance_video.segmenter import compute_segments
 from lance_video.store import (
+    FrameRow,
     SegmentRow,
     StoreTables,
     VideoRow,
+    delete_video,
     get_video,
     segment_id_for,
+    stored_frames_per_segment,
+    upsert_frames,
     upsert_segments,
     upsert_video,
     video_id_for_path,
 )
 from lance_video.transcribe import WhisperTranscriber, map_text_to_window
+
+
+@dataclass
+class WorkingFrame:
+    """In-memory builder for one extra frame of a segment."""
+
+    t_s: float
+    jpeg: bytes | None = None
+    image: Image.Image | None = None
+    embedding: np.ndarray | None = None
 
 
 @dataclass
@@ -44,6 +58,7 @@ class WorkingSegment:
     frame_image: Image.Image | None = None
     text_embedding: np.ndarray | None = None
     visual_embedding: np.ndarray | None = None
+    extra_frames: list[WorkingFrame] = field(default_factory=list)
 
 
 @dataclass
@@ -126,7 +141,10 @@ class ProbeStage:
             rel_tol=1e-5,
             abs_tol=1e-5,
         )
-        if same_segment and same_overlap:
+        same_frames = (
+            stored_frames_per_segment(ctx.tables, vid) == ctx.cfg.frames.frames_per_segment
+        )
+        if same_segment and same_overlap and same_frames:
             ctx.skipped = True
             ctx.skip_reason = "already indexed"
             return StageResult(ok=True, skipped=True, note=f"{summary} — already indexed")
@@ -173,11 +191,11 @@ class SegmentStage:
             )
         vid = video_id_for_path(ctx.path)
         frame_eps = (1.0 / ctx.meta.fps) if ctx.meta.fps > 0 else 0.05
-        max_keyframe_t = max(0.0, ctx.meta.duration_s - frame_eps)
         out: list[WorkingSegment] = []
         for i, (start, end) in enumerate(windows):
-            raw_t = start + (end - start) * ctx.cfg.frames.position
-            keyframe_t = min(raw_t, max(start, max_keyframe_t))
+            keyframe_t, extra_ts = frames.sample_times(
+                start, end, ctx.cfg.frames, frame_eps=frame_eps
+            )
             text = map_text_to_window(ctx.transcript, start, end)
             out.append(
                 WorkingSegment(
@@ -187,6 +205,7 @@ class SegmentStage:
                     end_s=end,
                     keyframe_t_s=keyframe_t,
                     text=text,
+                    extra_frames=[WorkingFrame(t_s=t) for t in extra_ts],
                 )
             )
         ctx.segments = out
@@ -227,7 +246,11 @@ class FrameStage:
             jpeg, image = frames.extract_keyframe(ctx.path, s.keyframe_t_s, ctx.cfg.frames)
             s.keyframe_jpeg = jpeg
             s.frame_image = image
-        return StageResult(ok=True, note=f"{len(ctx.segments)} keyframes")
+            for f in s.extra_frames:
+                ctx.check_cancelled()
+                f.jpeg, f.image = frames.extract_keyframe(ctx.path, f.t_s, ctx.cfg.frames)
+        n_frames = sum(1 + len(s.extra_frames) for s in ctx.segments)
+        return StageResult(ok=True, note=f"{n_frames} keyframes")
 
 
 class EmbedTextStage:
@@ -255,24 +278,32 @@ class EmbedVisionStage:
         return (
             bool(ctx.segments)
             and not ctx.skipped
-            and all(s.frame_image is not None for s in ctx.segments)
+            and all(
+                s.frame_image is not None and all(f.image is not None for f in s.extra_frames)
+                for s in ctx.segments
+            )
         )
 
     def run(self, ctx: PipelineContext) -> StageResult:
+        extras = [f for s in ctx.segments for f in s.extra_frames]
         images: list[Image.Image | bytes] = [
             s.frame_image for s in ctx.segments if s.frame_image is not None
         ]
+        images += [f.image for f in extras if f.image is not None]
         if ctx.cancel_event is not None and isinstance(ctx.vision_embedder, SigLIPEmbedder):
             vecs = ctx.vision_embedder.encode_images(images, cancel_event=ctx.cancel_event)
         else:
             vecs = ctx.vision_embedder.encode_images(images)
-        if vecs.shape[0] != len(ctx.segments):
+        if vecs.shape[0] != len(images):
             raise RuntimeError(
-                f"vision embedder returned {vecs.shape[0]} vectors for {len(ctx.segments)} segments"
+                f"vision embedder returned {vecs.shape[0]} vectors for {len(images)} frames"
             )
-        for s, v in zip(ctx.segments, vecs, strict=True):
+        n = len(ctx.segments)
+        for s, v in zip(ctx.segments, vecs[:n], strict=True):
             s.visual_embedding = np.asarray(v, dtype=np.float32)
-        return StageResult(ok=True, note=f"{len(ctx.segments)} visual vectors")
+        for f, v in zip(extras, vecs[n:], strict=True):
+            f.embedding = np.asarray(v, dtype=np.float32)
+        return StageResult(ok=True, note=f"{len(images)} visual vectors")
 
 
 class WriteStage:
@@ -286,6 +317,7 @@ class WriteStage:
             and s.keyframe_jpeg is not None
             and s.text_embedding is not None
             and s.visual_embedding is not None
+            and all(f.jpeg is not None and f.embedding is not None for f in s.extra_frames)
             for s in ctx.segments
         )
 
@@ -320,6 +352,7 @@ class WriteStage:
             transcript_full=ctx.transcript.full_text,
         )
         seg_rows = []
+        frame_rows = []
         for s in ctx.segments:
             assert s.clip_bytes is not None
             assert s.keyframe_jpeg is not None
@@ -340,8 +373,28 @@ class WriteStage:
                     keyframe_jpeg=s.keyframe_jpeg,
                 )
             )
-        # Write segments first so a failure never leaves an orphan `videos` row
-        # that would cause subsequent ingests to skip the file as already indexed.
+            for f in s.extra_frames:
+                assert f.jpeg is not None
+                assert f.embedding is not None
+                frame_rows.append(
+                    FrameRow(
+                        segment_id=segment_id_for(vid, s.idx),
+                        video_id=vid,
+                        idx=s.idx,
+                        start_s=s.start_s,
+                        end_s=s.end_s,
+                        keyframe_t_s=f.t_s,
+                        text=s.text,
+                        frames_per_segment=ctx.cfg.frames.frames_per_segment,
+                        visual_embedding=f.embedding.tolist(),
+                        keyframe_jpeg=f.jpeg,
+                    )
+                )
+        # Drop any previous version and write the `videos` row last. That row is
+        # what marks a file as already indexed, so a failure part-way must not
+        # leave one behind or later ingests would skip the incomplete video.
+        delete_video(ctx.tables, vid)
+        upsert_frames(ctx.tables, frame_rows)
         upsert_segments(ctx.tables, seg_rows)
         upsert_video(ctx.tables, video_row)
         return StageResult(ok=True, note=f"wrote {len(seg_rows)} segments")

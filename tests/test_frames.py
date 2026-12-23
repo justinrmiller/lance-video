@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from lance_video.frames import (
     FrameExtractError,
     _seek_args,
     extract_keyframe,
+    sample_times,
 )
 from tests.fixtures.make_fixture import COLOR_RGB, color_at
 
@@ -128,3 +130,45 @@ def test_frame_at_exact_eof_returns_final_frame(fixture_video: Path) -> None:
 def test_frame_non_finite_time_rejected(fixture_video: Path, bad_t: float) -> None:
     with pytest.raises(ValueError, match="finite"):
         extract_keyframe(fixture_video, bad_t, FrameSamplingConfig())
+
+
+def test_frame_held_until_end_of_video(tmp_path: Path) -> None:
+    """Screen recordings can hold their last frame for longer than a segment."""
+    short, held = tmp_path / "short.mp4", tmp_path / "held.mp4"
+    base = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
+    source = "color=c=red:s=160x120:r=1:d=2[a];color=c=blue:s=160x120:r=1:d=1[b];[a][b]concat"
+    subprocess.run(
+        [*base, "-filter_complex", source, "-c:v", "libx264", "-bf", "0", str(short)], check=True
+    )
+    stretch = "setts=duration='if(eq(N\\,2)\\,10/TB\\,DURATION)'"
+    subprocess.run(
+        [*base, "-i", str(short), "-c", "copy", "-bsf:v", stretch, str(held)], check=True
+    )
+
+    _, image = extract_keyframe(held, 7.5, FrameSamplingConfig())
+    red, _green, blue = _center_pixel(image)
+    assert blue > 200 and red < 50
+
+
+@pytest.mark.parametrize(
+    ("n", "position", "main", "extras"),
+    [
+        (1, 0.25, 12.0, []),
+        (4, 0.45, 13.0, [11.0, 15.0, 17.0]),
+        (4, 1.0, 17.0, [11.0, 13.0, 15.0]),
+    ],
+)
+def test_sample_times(n: int, position: float, main: float, extras: list[float]) -> None:
+    cfg = FrameSamplingConfig(position=position, frames_per_segment=n)
+    got_main, got_extras = sample_times(10.0, 18.0, cfg, frame_eps=0.05)
+    assert got_main == pytest.approx(main)
+    assert got_extras == pytest.approx(extras)
+
+
+def test_sample_times_drops_frames_closer_than_one_frame() -> None:
+    cfg = FrameSamplingConfig(frames_per_segment=12)
+    main, extras = sample_times(0.0, 0.1, cfg, frame_eps=0.04)
+    times = sorted([main, *extras])
+    assert 1 <= len(times) <= 3
+    assert all(b - a >= 0.04 for a, b in zip(times, times[1:], strict=False))
+    assert all(0.0 <= t < 0.1 for t in times)

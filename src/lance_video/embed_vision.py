@@ -117,8 +117,10 @@ class SigLIPEmbedder:
     def encode_text(self, text: str) -> np.ndarray:
         import torch
 
+        # SigLIP was trained on lowercase text, and SigLIP 2's tokenizer doesn't
+        # lowercase for us: "A Red Car" lands far from "a red car" without this.
         inputs = self._processor(
-            text=[text], return_tensors="pt", padding="max_length", truncation=True
+            text=[text.lower()], return_tensors="pt", padding="max_length", truncation=True
         ).to(self.device)
         with torch.no_grad():
             raw = self._model.get_text_features(**inputs)

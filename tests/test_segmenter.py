@@ -258,3 +258,9 @@ def test_sentence_snap_ignores_out_of_range_timestamps(make_transcript) -> None:
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
 def test_non_finite_duration_returns_empty(bad: float) -> None:
     assert compute_segments(bad, SegmentationConfig()) == []
+
+
+@pytest.mark.parametrize("extra", [5e-5, 0.02, 0.09])
+def test_subframe_tail_folded_even_without_merging(extra: float) -> None:
+    cfg = SegmentationConfig(segment_seconds=30.0, merge_short_tail=False)
+    assert compute_segments(60.0 + extra, cfg) == [(0.0, 30.0), (30.0, 60.0 + extra)]

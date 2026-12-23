@@ -17,7 +17,7 @@ Deep-dive docs live in [`docs/`](docs/README.md): `architecture.md`,
 
 ```bash
 uv sync --all-groups                 # install runtime + dev deps
-uv run pytest                        # tests (349 passed, 6 skipped)
+uv run pytest                        # tests (382 passed, 6 skipped)
 uv run ruff check src tests          # lint
 uv run ruff format --check src tests scripts
 uv run ty check                      # static types (Astral's `ty`, not mypy)
@@ -46,7 +46,7 @@ Source is `src/lance_video/`. Rough layering (leaf → orchestration → front e
 - **ffmpeg wrappers**: `probe.py`, `clipper.py`, `frames.py`.
 - **Models (lazy, process-cached)**: `transcribe.py`, `embed_text.py`,
   `embed_vision.py`.
-- **Storage**: `store.py` (LanceDB, three tables: `videos` / `segments` /
+- **Storage**: `store.py` (LanceDB, four tables: `videos` / `segments` / `frames` /
   `_metadata`).
 - **Orchestration**: `stages.py` (8-stage `Stage` protocol), `pipeline.py`.
 - **Retrieval**: `search.py`. **Front ends**: `cli.py` (Typer), `ui_app.py`
@@ -73,6 +73,19 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
   (`lance.blob.v2`) on new format `2.2+` stores created with `lancedb` 0.42+;
   legacy format `2.1` stores remain Blob V1. Normal reads return descriptors,
   not bytes — always read them via `store.read_segment_blob`.
+- **Mono downmix**: don't use ffmpeg `-ac 1` on multi-channel audio for Whisper;
+  recordings with one channel inverted cancel to silence and transcribe as
+  "Thank you." `transcribe._downmix_stereo` handles this per second of audio.
+- **Whisper device**: CTranslate2's own `auto` never picks MPS, so
+  `transcribe._resolve_backend` does, along with an explicit compute type.
+- **Multiple frames**: with `frames_per_segment > 1` the main keyframe stays on
+  `segments` and the rest go to `frames`. Visual search must go through
+  `search._visual_search`, which ranks segments by their best frame. Columns the
+  two tables share must keep the same names, since one SQL filter runs on both.
+- **SigLIP queries are lowercased** in `encode_text`; its tokenizer is
+  case-sensitive and capitals wreck the ranking.
+- **Write order**: `WriteStage` deletes the old video first and writes the
+  `videos` row last, so an interrupted re-ingest is redone, not skipped.
 - **Embedding-model guard**: ingest calls `store.assert_or_set_embedding_models`.
   Switching to a different model (even same dimension) against a populated store
   raises `EmbeddingModelMismatch` unless `--force`. Embedding dims are

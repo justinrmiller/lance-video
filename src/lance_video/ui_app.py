@@ -23,8 +23,9 @@ import logging
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from lance_video import discovery, pipeline, store
 from lance_video import search as search_mod
 from lance_video.config import (
     DEFAULT_INCLUDE,
+    MAX_FRAMES_PER_SEGMENT,
     Config,
     FrameSamplingConfig,
     SegmentationConfig,
@@ -133,22 +135,6 @@ def build_context(
 # -- search -------------------------------------------------------------------
 
 
-def _hit_to_state(hit: search_mod.SearchHit) -> dict[str, Any]:
-    """Pickle-clean dict for the results table's hidden state row."""
-    return {
-        "segment_id": hit.segment_id,
-        "video_id": hit.video_id,
-        "idx": hit.idx,
-        "start_s": hit.start_s,
-        "end_s": hit.end_s,
-        "text": hit.text,
-        "score": hit.score,
-        "source_path": hit.source_path,
-        "relative_path": hit.relative_path,
-        "components": dict(hit.components),
-    }
-
-
 SEARCH_RESULT_COLUMNS = ["#", "score", "path", "time", "text"]
 
 
@@ -158,7 +144,10 @@ def _result_row(rank: int, hit: search_mod.SearchHit) -> list[Any]:
     snippet = (hit.text or "").strip().replace("\n", " ")
     if len(snippet) > 90:
         snippet = snippet[:87] + "..."
-    return [rank, round(hit.score, 3), path, hit.time_range(), snippet]
+    when = hit.time_range()
+    if hit.frame_t_s is not None:
+        when += f" (frame {search_mod.format_timestamp(hit.frame_t_s)})"
+    return [rank, round(hit.score, 3), path, when, snippet]
 
 
 def run_search(
@@ -169,12 +158,12 @@ def run_search(
     limit: int,
     sql_filter: str,
     visual_weight: float,
-) -> tuple[list[list[Any]], list[dict[str, Any]]]:
+) -> tuple[list[list[Any]], list[search_mod.SearchHit]]:
     """Execute a search, return `(table_rows, raw_hits)`.
 
     `table_rows` is a list of `[#, score, path, time, text]` rows for the
     results `gr.Dataframe` (columns `SEARCH_RESULT_COLUMNS`). `raw_hits` is a
-    parallel list of dicts the UI stashes in a `gr.State` so a later row-click
+    parallel list of `SearchHit`s the UI stashes in a `gr.State` so a later row-click
     can resolve the chosen segment back to its LanceDB row.
     """
     mode_clean = (mode or "").strip().lower()
@@ -224,11 +213,9 @@ def run_search(
         )
 
     rows: list[list[Any]] = []
-    raw: list[dict[str, Any]] = []
     for rank, hit in enumerate(hits, start=1):
         rows.append(_result_row(rank, hit))
-        raw.append(_hit_to_state(hit))
-    return rows, raw
+    return rows, hits
 
 
 # -- clip playback ------------------------------------------------------------
@@ -236,7 +223,7 @@ def run_search(
 
 def play_clip(
     ctx: AppContext,
-    raw_hits: list[dict[str, Any]],
+    raw_hits: list[search_mod.SearchHit],
     selected_index: int | None,
 ) -> str | None:
     """Resolve a results-table row click to a playable MP4 path.
@@ -254,18 +241,27 @@ def play_clip(
         return None
     if selected_index < 0 or selected_index >= len(raw_hits):
         return None
-    hit = raw_hits[selected_index]
+    return _segment_blob_to_tempfile(
+        ctx.tables, raw_hits[selected_index].segment_id, "clip_bytes", ".mp4"
+    )
+
+
+def _segment_blob_to_tempfile(
+    tables: store.StoreTables, segment_id: str, column: str, suffix: str
+) -> str | None:
+    """Write one segment's blob to a tempfile and return its path, or `None`
+    if the segment or its blob is missing."""
     try:
-        clip = store.read_segment_blob(ctx.tables, hit["segment_id"], "clip_bytes")
+        data = store.read_segment_blob(tables, segment_id, column)
     except KeyError:
-        logger.warning("no clip_bytes for %s", hit["segment_id"])
+        logger.warning("no %s for %s", column, segment_id)
         return None
-    if not clip:
-        logger.warning("empty clip_bytes for %s", hit["segment_id"])
+    if not data:
+        logger.warning("empty %s for %s", column, segment_id)
         return None
 
-    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
-        tmp.write(clip)
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(data)
         return tmp.name
 
 
@@ -283,6 +279,40 @@ VIDEOS_COLUMNS = [
     "segments",
 ]
 SEGMENTS_COLUMNS = ["idx", "start_s", "end_s", "text"]
+
+
+@dataclass(frozen=True)
+class VideoSummary:
+    """One row of the Videos table; `VIDEOS_COLUMNS` names these fields."""
+
+    video_id: str
+    relative_path: str
+    duration_s: float
+    fps: float
+    width: int
+    height: int
+    size_mb: float
+    segment_seconds: float
+    segments: int
+
+
+@dataclass(frozen=True)
+class SegmentSummary:
+    """One row of the Segments table; `SEGMENTS_COLUMNS` names these fields."""
+
+    idx: int
+    start_s: float
+    end_s: float
+    text: str
+
+
+def _table_rows(items: Iterable[Any], columns: list[str]) -> list[list[Any]]:
+    """Flatten dataclasses to the plain `gr.Dataframe` rows named by `columns`."""
+    return [[getattr(item, c) for c in columns] for item in items]
+
+
+CLIP_LABEL = "Clip"
+KEYFRAME_LABEL = "Keyframe"
 
 
 def selected_video_id_from_table(videos_data: Any, idx: int) -> str | None:
@@ -309,50 +339,98 @@ def selected_video_id_from_table(videos_data: Any, idx: int) -> str | None:
     return None
 
 
-def list_videos(tables: store.StoreTables) -> list[dict[str, Any]]:
+def list_videos(tables: store.StoreTables) -> list[VideoSummary]:
     """All rows from the `videos` table, augmented with each video's segment
     count. Used by the Database tab's top dataframe."""
     n_videos = int(tables.videos.count_rows())
     if n_videos == 0:
         return []
     rows = tables.videos.search().limit(n_videos).to_arrow().to_pylist()
-    out: list[dict[str, Any]] = []
+    out: list[VideoSummary] = []
     for r in rows:
         n_segs = store.count_segments_for_video(tables, str(r["video_id"]))
         size_bytes = int(r.get("size_bytes") or 0)
         out.append(
-            {
-                "video_id": str(r["video_id"]),
-                "relative_path": str(r.get("relative_path") or ""),
-                "duration_s": round(float(r.get("duration_s") or 0.0), 2),
-                "fps": round(float(r.get("fps") or 0.0), 2),
-                "width": int(r.get("width") or 0),
-                "height": int(r.get("height") or 0),
-                "size_mb": round(size_bytes / (1024 * 1024), 2),
-                "segment_seconds": round(float(r.get("segment_seconds") or 0.0), 2),
-                "segments": n_segs,
-            }
+            VideoSummary(
+                video_id=str(r["video_id"]),
+                relative_path=str(r.get("relative_path") or ""),
+                duration_s=round(float(r.get("duration_s") or 0.0), 2),
+                fps=round(float(r.get("fps") or 0.0), 2),
+                width=int(r.get("width") or 0),
+                height=int(r.get("height") or 0),
+                size_mb=round(size_bytes / (1024 * 1024), 2),
+                segment_seconds=round(float(r.get("segment_seconds") or 0.0), 2),
+                segments=n_segs,
+            )
         )
-    out.sort(key=lambda r: (r["relative_path"], r["video_id"]))
+    out.sort(key=lambda v: (v.relative_path, v.video_id))
     return out
 
 
 def list_segments_for_video(
     tables: store.StoreTables,
     video_id: str,
-) -> list[dict[str, Any]]:
+) -> list[SegmentSummary]:
     """Lightweight segment rows for the Database tab's drill-down dataframe.
     Embeddings and blob descriptors are intentionally dropped."""
     rows = store.get_segments_for_video(tables, video_id)
     return [
-        {
-            "idx": int(r["idx"]),
-            "start_s": round(float(r["start_s"]), 2),
-            "end_s": round(float(r["end_s"]), 2),
-            "text": (str(r.get("text") or "")[:160]),
-        }
+        SegmentSummary(
+            idx=int(r["idx"]),
+            start_s=round(float(r["start_s"]), 2),
+            end_s=round(float(r["end_s"]), 2),
+            text=(str(r.get("text") or "")[:160]),
+        )
         for r in sorted(rows, key=lambda r: int(r["idx"]))
     ]
+
+
+@cache
+def _keyframe_dir() -> tempfile.TemporaryDirectory[str]:
+    """Process-wide scratch directory for gallery thumbnails, removed at exit.
+    Filenames are per segment, so browsing back and forth doesn't pile up files."""
+    return tempfile.TemporaryDirectory(prefix="lance-video-keyframes-")
+
+
+@dataclass(frozen=True)
+class GalleryFrame:
+    """One thumbnail in the Database tab's keyframe gallery."""
+
+    segment_id: str
+    path: str
+    caption: str
+
+
+@dataclass(frozen=True)
+class SegmentMedia:
+    """Playable files for one segment; a path is `None` if its blob is missing."""
+
+    clip_path: str | None
+    keyframe_path: str | None
+
+
+def keyframe_gallery(tables: store.StoreTables, video_id: str) -> list[GalleryFrame]:
+    """Every sampled frame of one video for the Database tab, in time order."""
+    frames: list[GalleryFrame] = []
+    for kf in store.read_video_keyframes(tables, video_id):
+        path = Path(_keyframe_dir().name) / f"{kf.segment_id.replace(':', '_')}_{kf.t_s:.3f}.jpg"
+        path.write_bytes(kf.jpeg)
+        frames.append(
+            GalleryFrame(
+                segment_id=kf.segment_id,
+                path=str(path),
+                caption=f"#{kf.idx} · {search_mod.format_timestamp(kf.t_s)}",
+            )
+        )
+    return frames
+
+
+def segment_media(tables: store.StoreTables, segment_id: str) -> SegmentMedia:
+    """Extract one segment's clip and keyframe to tempfiles."""
+    return SegmentMedia(
+        clip_path=_segment_blob_to_tempfile(tables, segment_id, "clip_bytes", ".mp4"),
+        keyframe_path=_segment_blob_to_tempfile(tables, segment_id, "keyframe_jpeg", ".jpg"),
+    )
 
 
 def db_stats_markdown(tables: store.StoreTables, db_path: Path | str | None = None) -> str:
@@ -363,6 +441,7 @@ def db_stats_markdown(tables: store.StoreTables, db_path: Path | str | None = No
         f"**db**: `{info.db_path}`\n\n"
         f"- videos: **{info.videos}**\n"
         f"- segments: **{info.segments}**\n"
+        f"- frames: **{info.frames}**\n"
         f"- text embed model: `{info.text_embed_model or '(not set)'}`\n"
         f"- vision embed model: `{info.vision_embed_model or '(not set)'}`\n\n"
         f"**segment indexes**\n{indices}"
@@ -386,8 +465,9 @@ def guide_markdown() -> str:
         "  - `text` — searches transcripts using both meaning (e5 embeddings) and exact words "
         "(BM25 full-text search), combined with reciprocal-rank fusion (RRF). Falls back to "
         "embeddings alone if no FTS index exists yet.\n"
-        "  - `visual` — searches each clip's sampled keyframe using SigLIP 2 from either a "
-        "text description or an uploaded reference image.\n"
+        "  - `visual` — ranks clips by their best-matching sampled frame using SigLIP 2 "
+        "from either a text description or an uploaded reference image, and shows when that "
+        "frame occurs.\n"
         "  - `multi` — runs both e5 transcript search and SigLIP 2 visual search and blends "
         "their rankings using **Visual weight**.\n"
         "- **Limit**: Maximum number of results to return.\n"
@@ -416,9 +496,10 @@ def guide_markdown() -> str:
         "previous clip when the tail is shorter than `min_tail_seconds`.\n"
         "  - `sentence_snap_tolerance_s` — shifts window edges to nearby sentence endings "
         "within this many seconds (`0` disables snapping).\n"
-        "- **Frame sampling**: Controls which frame inside each clip is stored and visually "
-        "indexed (`position` from `0.0` start to `1.0` end), plus `jpeg_quality` and "
-        "`max_long_edge`.\n"
+        "- **Frame sampling**: `frames_per_segment` sets how many frames of each clip are "
+        "stored and visually indexed. `1` takes a single frame at `position` (`0.0` start to "
+        "`1.0` end); higher values spread them evenly, so visual search also finds things "
+        "shown only briefly. `jpeg_quality` and `max_long_edge` control their size.\n"
         "- **`--force`**: Re-indexes videos even if they are already in the store with the "
         "same segmentation settings (and overrides the embedding-model mismatch guard).\n"
         "- **Run ingest / Cancel**: Processes videos one at a time, streaming progress and "
@@ -435,8 +516,10 @@ def guide_markdown() -> str:
         "manually.\n"
         "- **Rebuild indexes**: Drops and rebuilds the full-text index on `text`, plus IVF "
         "vector indexes on both embedding columns once the store has at least 256 segments.\n"
-        "- **Videos & Segments tables**: Click any video row to inspect its clips and "
-        "transcript snippets (first 160 characters) below.\n"
+        "- **Videos table**: Click any video row to load its keyframes and segments below.\n"
+        "- **Keyframes & Segments table**: Click a frame or a segment row to play that "
+        "segment's stored clip next to its full keyframe. The table shows transcript snippets "
+        "(first 160 characters).\n"
         "- **Danger zone**: Permanently deletes the selected video and all of its segments "
         "once you tick the confirmation checkbox and click **Delete selected video**.\n\n"
         "---\n\n"
@@ -472,7 +555,8 @@ def rebuild_indexes_action(tables: store.StoreTables) -> str:
         "rebuilt:\n"
         f"  - fts_text:           {status.fts_text}\n"
         f"  - vec_text_embedding: {status.vec_text}\n"
-        f"  - vec_visual_embed:   {status.vec_visual}"
+        f"  - vec_visual_embed:   {status.vec_visual}\n"
+        f"  - vec_frames:         {status.vec_frames}"
     )
 
 
@@ -481,12 +565,29 @@ def rebuild_indexes_action(tables: store.StoreTables) -> str:
 DISCOVER_COLUMNS = ["name", "relative_path", "size_mb"]
 
 
+@dataclass(frozen=True)
+class DiscoveredFile:
+    """One row of the Ingest preview table; `DISCOVER_COLUMNS` names these fields."""
+
+    name: str
+    relative_path: str
+    size_mb: float
+
+
+@dataclass(frozen=True)
+class IngestProgress:
+    """A streaming ingest update: overall fraction done and the full log so far."""
+
+    fraction: float
+    log: str
+
+
 def discover_for_table(
     root: Path,
     *,
     include: tuple[str, ...] = DEFAULT_INCLUDE,
     exclude: tuple[str, ...] = (),
-) -> list[dict[str, Any]]:
+) -> list[DiscoveredFile]:
     """Walk `root` and return a row per matching file for the Ingest tab's
     preview dataframe. Pure — no DB / embedder access.
 
@@ -501,7 +602,7 @@ def discover_for_table(
     if not base.exists():
         return []
     base = base.resolve()
-    out: list[dict[str, Any]] = []
+    out: list[DiscoveredFile] = []
     for path in discovery.walk(base, include=include, exclude=exclude):
         try:
             size = path.stat().st_size
@@ -515,11 +616,11 @@ def discover_for_table(
             except ValueError:
                 rel = path.name
         out.append(
-            {
-                "name": path.name,
-                "relative_path": rel,
-                "size_mb": round(size / (1024 * 1024), 2),
-            }
+            DiscoveredFile(
+                name=path.name,
+                relative_path=rel,
+                size_mb=round(size / (1024 * 1024), 2),
+            )
         )
     return out
 
@@ -532,6 +633,7 @@ def _build_ingest_config(
     min_tail_seconds: float = 5.0,
     sentence_snap_tolerance: float,
     frame_position: float,
+    frames_per_segment: int = 1,
     frame_jpeg_quality: int,
     frame_max_long_edge: int,
     device: str,
@@ -551,6 +653,7 @@ def _build_ingest_config(
         ),
         frames=FrameSamplingConfig(
             position=frame_position,
+            frames_per_segment=frames_per_segment,
             jpeg_quality=frame_jpeg_quality,
             max_long_edge=frame_max_long_edge,
         ),
@@ -573,14 +676,15 @@ def run_ingest_streaming(
     min_tail_seconds: float = 5.0,
     sentence_snap_tolerance: float = 0.0,
     frame_position: float = 0.5,
+    frames_per_segment: int = 1,
     frame_jpeg_quality: int = 85,
     frame_max_long_edge: int = 512,
     include: tuple[str, ...] = DEFAULT_INCLUDE,
     exclude: tuple[str, ...] = (),
     force: bool = False,
     cancel_event: threading.Event | None = None,
-) -> Iterator[tuple[float, str]]:
-    """Yield `(progress_fraction, log_text)` throughout an ingest run.
+) -> Iterator[IngestProgress]:
+    """Yield an `IngestProgress` throughout an ingest run.
 
     Gradio wires this as a streaming generator: every yield updates the UI's
     progress slider and log textbox. Cancellation is cooperative via
@@ -597,11 +701,11 @@ def run_ingest_streaming(
     """
     s = str(root).strip()
     if not s:
-        yield 1.0, "no path provided"
+        yield IngestProgress(1.0, "no path provided")
         return
     root = Path(s)
     if not root.exists():
-        yield 1.0, f"path does not exist: {root}"
+        yield IngestProgress(1.0, f"path does not exist: {root}")
         return
 
     try:
@@ -612,6 +716,7 @@ def run_ingest_streaming(
             min_tail_seconds=min_tail_seconds,
             sentence_snap_tolerance=sentence_snap_tolerance,
             frame_position=frame_position,
+            frames_per_segment=frames_per_segment,
             frame_jpeg_quality=frame_jpeg_quality,
             frame_max_long_edge=frame_max_long_edge,
             device=ctx.device,
@@ -622,12 +727,12 @@ def run_ingest_streaming(
             exclude=exclude,
         )
     except ValueError as exc:
-        yield 1.0, f"invalid config: {exc}"
+        yield IngestProgress(1.0, f"invalid config: {exc}")
         return
 
     paths = discovery.walk(root, include=cfg.include, exclude=cfg.exclude)
     if not paths:
-        yield 1.0, f"no videos matched under {root}"
+        yield IngestProgress(1.0, f"no videos matched under {root}")
         return
 
     # Guard before loading any model weights so an aborted ingest is cheap
@@ -640,7 +745,7 @@ def run_ingest_streaming(
             force=force,
         )
     except store.EmbeddingModelMismatch as exc:
-        yield 1.0, f"ingest aborted: {exc}"
+        yield IngestProgress(1.0, f"ingest aborted: {exc}")
         return
 
     def _is_cancelled() -> bool:
@@ -657,7 +762,7 @@ def run_ingest_streaming(
         f"force={force}",
         f"loading whisper model ({ctx.whisper_model}, device={ctx.device})...",
     ]
-    yield 0.0, "\n".join(log)
+    yield IngestProgress(0.0, "\n".join(log))
 
     n_ok = 0
     n_skip = 0
@@ -673,7 +778,7 @@ def run_ingest_streaming(
         t_load = time.perf_counter()
         transcriber = ctx.get_transcriber()
         log[-1] = f"whisper ready ({ctx.whisper_model}, {time.perf_counter() - t_load:.1f}s)"
-        yield 0.0, "\n".join(log)
+        yield IngestProgress(0.0, "\n".join(log))
 
         if _is_cancelled():
             cancelled = True
@@ -684,7 +789,7 @@ def run_ingest_streaming(
                     break
                 log.append(f"[{i + 1}/{len(paths)}] {path.name}")
                 last_frac = i / len(paths)
-                yield last_frac, "\n".join(log)
+                yield IngestProgress(last_frac, "\n".join(log))
 
                 result: pipeline.ProcessResult | None = None
                 try:
@@ -708,7 +813,7 @@ def run_ingest_streaming(
                             else:
                                 log[-1] = pipeline.format_stage_event(event)
                                 last_frac = (i + event.stage_index / event.stage_total) / len(paths)
-                            yield last_frac, "\n".join(log)
+                            yield IngestProgress(last_frac, "\n".join(log))
                         else:
                             result = event
                 except IngestCancelled:
@@ -735,16 +840,17 @@ def run_ingest_streaming(
                     n_fail += 1
                     log.append(f"  FAILED  {path.name}  {result.error}")
                 last_frac = (i + 1) / len(paths)
-                yield last_frac, "\n".join(log)
+                yield IngestProgress(last_frac, "\n".join(log))
 
     if n_ok > 0:
         log.append("building/checking search indexes...")
-        yield (last_frac if cancelled else 0.99), "\n".join(log)
+        yield IngestProgress((last_frac if cancelled else 0.99), "\n".join(log))
         t_idx = time.perf_counter()
         idx_status = search_mod.ensure_indexes(ctx.tables, replace=False)
         log[-1] = (
             f"  indexes: fts_text={idx_status.fts_text} "
             f"vec_text={idx_status.vec_text} vec_visual={idx_status.vec_visual} "
+            f"vec_frames={idx_status.vec_frames} "
             f"({time.perf_counter() - t_idx:.1f}s)"
         )
 
@@ -754,7 +860,7 @@ def run_ingest_streaming(
         f"{status_label} — succeeded={n_ok} skipped={n_skip} failed={n_fail} "
         f"segments_written={n_segments} ({time.perf_counter() - t_batch:.1f}s)"
     )
-    yield final_frac, "\n".join(log)
+    yield IngestProgress(final_frac, "\n".join(log))
 
 
 # -- Gradio app ---------------------------------------------------------------
@@ -779,14 +885,14 @@ def build_app(ctx: AppContext) -> Any:
         limit: int,
         sql_filter: str,
         visual_weight: float,
-    ) -> tuple[list[list[Any]], list[dict[str, Any]]]:
+    ) -> tuple[list[list[Any]], list[search_mod.SearchHit]]:
         try:
             return run_search(ctx, query, mode, image, limit, sql_filter, visual_weight)
         except (ValueError, RuntimeError) as exc:
             raise gr.Error(str(exc)) from exc
 
     def _on_select(
-        raw_hits: list[dict[str, Any]] | None,
+        raw_hits: list[search_mod.SearchHit] | None,
         evt: gr.SelectData,
     ) -> str | None:
         idx: Any = evt.index if evt is not None else None
@@ -800,35 +906,70 @@ def build_app(ctx: AppContext) -> Any:
     def _on_video_select(
         videos_data: Any,
         evt: gr.SelectData,
-    ) -> tuple[str, list[list[Any]]]:
+    ) -> tuple[Any, ...]:
         """Resolve a click on the videos dataframe to (selected video_id,
-        segment rows for that video)."""
+        segment rows, keyframe gallery, gallery frames, clip, keyframe).
+        The players are cleared until a segment is picked."""
         idx: Any = evt.index if evt is not None else None
         if isinstance(idx, (list, tuple)) and idx:
             idx = idx[0]
-        if not isinstance(idx, int):
-            return "", []
-        vid = selected_video_id_from_table(videos_data, idx)
+        vid = selected_video_id_from_table(videos_data, idx) if isinstance(idx, int) else None
         if vid is None:
-            return "", []
+            return "", *_empty_drilldown()
         segs = list_segments_for_video(ctx.tables, vid)
-        return vid, [[r[c] for c in SEGMENTS_COLUMNS] for r in segs]
+        frames = keyframe_gallery(ctx.tables, vid)
+        segment_rows = _table_rows(segs, SEGMENTS_COLUMNS)
+        gallery = gr.update(value=[(f.path, f.caption) for f in frames], selected_index=None)
+        return vid, segment_rows, gallery, frames, *_empty_drilldown()[3:]
 
-    def _on_refresh_db() -> tuple[str, list[list[Any]], list[list[Any]], str]:
+    def _empty_drilldown() -> tuple[Any, ...]:
+        """Cleared (segments, gallery, gallery frames, clip, keyframe)."""
+        return (
+            [],
+            gr.update(value=[], selected_index=None),
+            [],
+            gr.update(value=None, label=CLIP_LABEL),
+            gr.update(value=None, label=KEYFRAME_LABEL),
+        )
+
+    def _show_segment(segment_id: str, frame_path: str | None = None) -> tuple[Any, Any]:
+        media = segment_media(ctx.tables, segment_id)
+        n = int(segment_id.rpartition(":")[2])
+        return (
+            gr.update(value=media.clip_path, label=f"{CLIP_LABEL} · segment #{n}"),
+            gr.update(
+                value=frame_path or media.keyframe_path, label=f"{KEYFRAME_LABEL} · segment #{n}"
+            ),
+        )
+
+    def _on_frame_select(frames: list[GalleryFrame] | None, evt: gr.SelectData) -> tuple[Any, Any]:
+        idx: Any = evt.index
+        if not isinstance(idx, int) or not 0 <= idx < len(frames or []):
+            return gr.update(), gr.update()
+        frame = (frames or [])[idx]
+        return _show_segment(frame.segment_id, frame.path)
+
+    def _on_segment_select(video_id: str, evt: gr.SelectData) -> tuple[Any, Any]:
+        # Use the clicked row's own `idx` cell, not its position, so the right
+        # segment plays even after the user re-sorts the table.
+        row: Any = evt.row_value
+        if not video_id or not row or row[0] in (None, ""):
+            return gr.update(), gr.update()
+        return _show_segment(store.segment_id_for(video_id, int(row[0])))
+
+    def _on_refresh_db() -> tuple[Any, ...]:
         rows = list_videos(ctx.tables)
-        videos_df = [[r[c] for c in VIDEOS_COLUMNS] for r in rows]
-        return db_stats_markdown(ctx.tables, ctx.db_path), videos_df, [], ""
+        videos_df = _table_rows(rows, VIDEOS_COLUMNS)
+        return db_stats_markdown(ctx.tables, ctx.db_path), videos_df, "", *_empty_drilldown()
 
-    def _on_delete_video(
-        video_id: str, confirm: bool
-    ) -> tuple[str, str, list[list[Any]], Any, Any, bool]:
+    def _on_delete_video(video_id: str, confirm: bool) -> tuple[Any, ...]:
         status = delete_video_action(ctx.tables, video_id, confirm=confirm)
         rows = list_videos(ctx.tables)
         stats = db_stats_markdown(ctx.tables, ctx.db_path)
-        videos_df = [[r[c] for c in VIDEOS_COLUMNS] for r in rows]
+        videos_df = _table_rows(rows, VIDEOS_COLUMNS)
         if status.startswith("deleted "):
-            return status, stats, videos_df, [], "", False
-        return status, stats, videos_df, gr.update(), gr.update(), confirm
+            return status, False, stats, videos_df, "", *_empty_drilldown()
+        return status, confirm, stats, videos_df, *(gr.update() for _ in range(6))
 
     def _on_rebuild_indexes() -> tuple[str, str]:
         return (
@@ -848,7 +989,7 @@ def build_app(ctx: AppContext) -> Any:
         if not root_str:
             return []
         rows = discover_for_table(Path(root_str), include=inc, exclude=exc)
-        return [[r[c] for c in DISCOVER_COLUMNS] for r in rows]
+        return _table_rows(rows, DISCOVER_COLUMNS)
 
     def _on_ingest(
         root: str,
@@ -860,6 +1001,7 @@ def build_app(ctx: AppContext) -> Any:
         min_tail_seconds: float,
         sentence_snap_tolerance: float,
         frame_position: float,
+        frames_per_segment: int,
         frame_jpeg_quality: int,
         frame_max_long_edge: int,
         force: bool,
@@ -877,7 +1019,7 @@ def build_app(ctx: AppContext) -> Any:
                 tuple(p.strip() for p in (include or "").split(",") if p.strip()) or DEFAULT_INCLUDE
             )
             exc = tuple(p.strip() for p in (exclude or "").split(",") if p.strip())
-            yield from run_ingest_streaming(
+            for update in run_ingest_streaming(
                 ctx,
                 Path(root_str),
                 segment_seconds=segment_seconds,
@@ -886,13 +1028,15 @@ def build_app(ctx: AppContext) -> Any:
                 min_tail_seconds=min_tail_seconds,
                 sentence_snap_tolerance=sentence_snap_tolerance,
                 frame_position=frame_position,
+                frames_per_segment=int(frames_per_segment),
                 frame_jpeg_quality=frame_jpeg_quality,
                 frame_max_long_edge=frame_max_long_edge,
                 include=inc,
                 exclude=exc,
                 force=force,
                 cancel_event=ingest_cancel,
-            )
+            ):
+                yield update.fraction, update.log
         finally:
             with ingest_lock:
                 ingest_running = False
@@ -1054,6 +1198,9 @@ def build_app(ctx: AppContext) -> Any:
 
                 with gr.Accordion("Frame sampling", open=False), gr.Row():
                     frame_position_in = gr.Slider(0.0, 1.0, value=0.5, step=0.05, label="position")
+                    frames_per_segment_in = gr.Slider(
+                        1, MAX_FRAMES_PER_SEGMENT, value=1, step=1, label="frames_per_segment"
+                    )
                     jpeg_quality_in = gr.Slider(1, 100, value=85, step=1, label="jpeg_quality")
                     max_edge_in = gr.Slider(64, 1024, value=512, step=32, label="max_long_edge")
 
@@ -1097,6 +1244,7 @@ def build_app(ctx: AppContext) -> Any:
                         min_tail_seconds_in,
                         sentence_snap_in,
                         frame_position_in,
+                        frames_per_segment_in,
                         jpeg_quality_in,
                         max_edge_in,
                         force_in,
@@ -1121,16 +1269,30 @@ def build_app(ctx: AppContext) -> Any:
 
                 initial_videos_rows = list_videos(ctx.tables)
                 videos_table = gr.Dataframe(
-                    value=[[r[c] for c in VIDEOS_COLUMNS] for r in initial_videos_rows],
+                    value=_table_rows(initial_videos_rows, VIDEOS_COLUMNS),
                     headers=VIDEOS_COLUMNS,
                     label="Videos · click a row to drill in",
                     interactive=False,
                     wrap=True,
                 )
                 selected_vid = gr.Textbox(label="Selected video_id", interactive=False)
+                with gr.Row():
+                    db_clip = gr.Video(
+                        label=CLIP_LABEL, height=320, autoplay=True, interactive=False
+                    )
+                    db_keyframe = gr.Image(label=KEYFRAME_LABEL, height=320, interactive=False)
+                keyframes_gallery = gr.Gallery(
+                    label="Keyframes · click a frame to play its clip",
+                    columns=6,
+                    height=360,
+                    object_fit="contain",
+                    allow_preview=False,
+                    interactive=False,
+                )
+                gallery_frames = gr.State([])
                 segments_table = gr.Dataframe(
                     headers=SEGMENTS_COLUMNS,
-                    label="Segments for selected video",
+                    label="Segments for selected video · click a row to play its clip",
                     interactive=False,
                     wrap=True,
                 )
@@ -1146,29 +1308,46 @@ def build_app(ctx: AppContext) -> Any:
                     delete_btn = gr.Button("Delete selected video", variant="stop")
                     delete_status = gr.Textbox(label="Delete status", interactive=False)
 
+                drilldown = [
+                    selected_vid,
+                    segments_table,
+                    keyframes_gallery,
+                    gallery_frames,
+                    db_clip,
+                    db_keyframe,
+                ]
                 database_tab.select(
                     fn=_on_refresh_db,
-                    outputs=[stats_md, videos_table, segments_table, selected_vid],
+                    outputs=[stats_md, videos_table, *drilldown],
                 )
                 refresh_btn.click(
                     fn=_on_refresh_db,
-                    outputs=[stats_md, videos_table, segments_table, selected_vid],
+                    outputs=[stats_md, videos_table, *drilldown],
                 )
                 videos_table.select(
                     fn=_on_video_select,
                     inputs=[videos_table],
-                    outputs=[selected_vid, segments_table],
+                    outputs=drilldown,
+                )
+                keyframes_gallery.select(
+                    fn=_on_frame_select,
+                    inputs=[gallery_frames],
+                    outputs=[db_clip, db_keyframe],
+                )
+                segments_table.select(
+                    fn=_on_segment_select,
+                    inputs=[selected_vid],
+                    outputs=[db_clip, db_keyframe],
                 )
                 delete_btn.click(
                     fn=_on_delete_video,
                     inputs=[selected_vid, confirm_delete],
                     outputs=[
                         delete_status,
+                        confirm_delete,
                         stats_md,
                         videos_table,
-                        segments_table,
-                        selected_vid,
-                        confirm_delete,
+                        *drilldown,
                     ],
                 )
                 reindex_btn.click(

@@ -5,6 +5,10 @@ import math
 from lance_video.config import SegmentationConfig
 from lance_video.models import TranscriptWord
 
+# A leftover this short can hold less than one frame, which yields a clip with no
+# video. Fold it into the last segment even when `merge_short_tail` is off.
+_MIN_SEGMENT_SECONDS = 0.1
+
 
 def compute_segments(
     duration_s: float,
@@ -25,7 +29,7 @@ def compute_segments(
     while True:
         start = i * step
         end = min(start + cfg.segment_seconds, duration_s)
-        if duration_s - end <= 1e-6:
+        if duration_s - end < _MIN_SEGMENT_SECONDS:
             end = duration_s
         segments.append((start, end))
         if end >= duration_s:

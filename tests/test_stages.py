@@ -284,6 +284,8 @@ def test_segment_stage_clamps_keyframe_position_one(tmp_path: Path, fixture_vide
     SegmentStage().run(ctx)
     assert ctx.meta is not None
     assert ctx.segments[-1].keyframe_t_s < ctx.meta.duration_s
+    # Every keyframe stays inside its own half-open window, not just the last.
+    assert all(s.start_s <= s.keyframe_t_s < s.end_s for s in ctx.segments)
     FrameStage().run(ctx)
     assert ctx.segments[-1].keyframe_jpeg is not None
 
@@ -373,6 +375,28 @@ def test_write_stage_failure_does_not_leave_orphan_video_row(
     with pytest.raises(RuntimeError, match="segment write failed"):
         WriteStage().run(ctx)
     assert ctx.tables.videos.count_rows() == 0
+
+
+def test_failed_reingest_is_not_treated_as_already_indexed(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lance_video import stages as stages_mod
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    for stage in DEFAULT_STAGES:
+        stage.run(ctx)
+    assert ProbeStage().run(ctx).skipped
+
+    def _delete_then_fail(tables: store.StoreTables, rows: list[store.SegmentRow]) -> int:
+        tables.segments.delete(f"video_id = '{rows[0].video_id}'")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(stages_mod, "upsert_segments", _delete_then_fail)
+    with pytest.raises(OSError, match="disk full"):
+        WriteStage().run(ctx)
+
+    ctx.skipped = False
+    assert not ProbeStage().run(ctx).skipped, "the next ingest must redo the lost video"
 
 
 def test_stage_notes_populated(
@@ -487,3 +511,33 @@ def test_stages_respect_cancel_event(
         s.frame_image = Image.new("RGB", (8, 8))
     with pytest.raises(IngestCancelled):
         EmbedVisionStage().run(ctx)
+
+
+def test_multiple_frames_per_segment_end_to_end(tmp_path: Path, fixture_video: Path) -> None:
+    def ingest(n: int) -> PipelineContext:
+        ctx = _build_ctx(tmp_path, fixture_video)
+        ctx.cfg = ctx.cfg.model_copy(
+            update={"frames": ctx.cfg.frames.model_copy(update={"frames_per_segment": n})}
+        )
+        for stage in DEFAULT_STAGES:
+            assert stage.is_ready(ctx)
+            stage.run(ctx)
+            if ctx.skipped:
+                break
+        return ctx
+
+    vid = store.video_id_for_path(fixture_video)
+    ctx = ingest(3)
+    assert ctx.tables.segments.count_rows() == 5
+    assert ctx.tables.frames.count_rows() == 10
+    found = store.read_video_keyframes(ctx.tables, vid)
+    assert [f.idx for f in found] == [i for i in range(5) for _ in range(3)]
+    assert all(f.start_s <= f.t_s < f.end_s for f in found)
+    assert [f.t_s for f in found] == sorted(f.t_s for f in found)
+
+    # Same setting is a no-op; a different one re-ingests and leaves no stale frames.
+    assert ingest(3).skipped
+    again = ingest(1)
+    assert not again.skipped
+    assert again.tables.frames.count_rows() == 0
+    assert again.tables.segments.count_rows() == 5

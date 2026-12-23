@@ -289,3 +289,9 @@ def test_encode_images_respects_cancel_event(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(IngestCancelled):
         emb.encode_images(images, batch_size=1, cancel_event=ev)
     assert model.image_feature_calls == 1
+
+
+def test_encode_text_lowercases_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    instances = _install_fake(monkeypatch)
+    get_vision_embedder(device="cpu").encode_text("A Red CAR")
+    assert instances[0][1].text_calls == [["a red car"]]

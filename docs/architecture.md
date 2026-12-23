@@ -57,7 +57,7 @@ gradient from pure/leaf modules up to the orchestration and front ends.
 
 ## Data model
 
-Three tables, defined in `schema.py` and opened/created idempotently by
+Four tables, defined in `schema.py` and opened/created idempotently by
 `store.ensure_tables`.
 
 ### `videos` — one row per ingested file
@@ -72,6 +72,13 @@ whether the segmentation config changed (see [pipeline.md](pipeline.md#idempoten
 `segment_id` (PK), `video_id` (FK), `idx`, `start_s`, `end_s`, `keyframe_t_s`,
 `text`, `text_embedding` (fixed-size list, 1024), `visual_embedding`
 (fixed-size list, 1152), `clip_bytes` (**Blob V2/V1**), `keyframe_jpeg`
+(**Blob V2/V1**).
+
+### `frames` — one row per extra sampled frame
+Filled only when ingesting with `frames_per_segment > 1`; the main keyframe stays
+on `segments`. `segment_id` (FK), `video_id` (FK), `idx`, `start_s`, `end_s`,
+`keyframe_t_s` (this frame's time), `text`, `frames_per_segment` (the setting used,
+so changing it triggers a re-ingest), `visual_embedding` (1152), `keyframe_jpeg`
 (**Blob V2/V1**).
 
 ### `_metadata` — free-form key/value
@@ -127,7 +134,12 @@ drag in torch) and **process-cached** by a `(model_name, device)` (or
   `VISION_EMBED_DIM`) and re-exported by the embedder modules; `SegmentRow`
   validates them in `__post_init__`.
 - **Device**: `resolve_device("auto")` prefers `cuda`, then `mps`, then `cpu`.
-  `cuda`/`mps`/`cpu` pass through; anything else raises.
+  `cuda`/`mps`/`cpu` pass through; anything else raises. Whisper runs on
+  CTranslate2, not torch, so `transcribe._resolve_backend` makes the same choice
+  from what CTranslate2 supports, uses float16 where available (float32 on CPU),
+  and falls back to CPU if its experimental MPS backend fails to load.
+- **SigLIP queries are lowercased** before encoding: the model expects lowercase
+  text and its tokenizer is case-sensitive.
 
 ## Config surface
 

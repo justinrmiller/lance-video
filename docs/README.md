@@ -17,7 +17,7 @@ see the top-level [README](../README.md); these pages go deeper.
 **segments**, and for every segment stores: the transcript text for that window,
 a text embedding (e5-instruct, 1024-d), a visual embedding of a keyframe
 (SigLIP 2, 1152-d), the keyframe JPEG, and a short MP4 clip. Everything lands in
-a single **LanceDB** store (three tables: `videos`, `segments`, `_metadata`),
+a single **LanceDB** store (four tables: `videos`, `segments`, `frames`, `_metadata`),
 with the JPEG and MP4 kept out-of-line via Lance **Blob V2** columns (or legacy
 Blob V1 on older format 2.1 stores). Search
 runs three ways — `text` (hybrid e5 vector + full-text BM25), `visual` (SigLIP

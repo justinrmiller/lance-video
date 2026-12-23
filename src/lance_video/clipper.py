@@ -29,6 +29,12 @@ def _run_ffmpeg(args: list[str]) -> subprocess.CompletedProcess[bytes]:
 _ACCURATE_SEEK_WINDOW = 10.0
 
 
+# Pin the tracks: ffmpeg's own choice prefers default-flagged or higher-channel
+# audio, which may not be the first track that `transcribe` uses. `V` skips
+# attached cover art, and `?` keeps silent videos working.
+_MAP_ARGS = ["-map", "0:V:0", "-map", "0:a:0?"]
+
+
 def _accurate_seek_args(path: Path, start_s: float) -> list[str]:
     """Frame-accurate seek args for a re-encode starting at `start_s`.
 
@@ -86,6 +92,7 @@ def extract_clip_bytes(
                 str(path),
                 "-t",
                 f"{duration}",
+                *_MAP_ARGS,
                 "-c",
                 "copy",
                 "-avoid_negative_ts",
@@ -107,6 +114,7 @@ def extract_clip_bytes(
             *_accurate_seek_args(path, start_s),
             "-t",
             f"{duration}",
+            *_MAP_ARGS,
             "-vf",
             "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v",

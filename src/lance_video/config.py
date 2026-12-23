@@ -7,6 +7,10 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from lance_video.device import VALID_DEVICES
 
+# Upper bound on `FrameSamplingConfig.frames_per_segment`. Visual search relies on
+# it to over-fetch enough frames to rank whole segments.
+MAX_FRAMES_PER_SEGMENT = 12
+
 DEFAULT_INCLUDE = ("*.mp4", "*.mkv", "*.mov", "*.webm")
 
 
@@ -30,6 +34,8 @@ class SegmentationConfig(BaseModel):
 
 class FrameSamplingConfig(BaseModel):
     position: float = 0.5
+    # 1 samples a single frame at `position`; more are spread evenly over the segment.
+    frames_per_segment: int = Field(default=1, ge=1, le=MAX_FRAMES_PER_SEGMENT)
     jpeg_quality: int = Field(default=85, ge=1, le=100)
     max_long_edge: int = Field(default=512, gt=0)
 

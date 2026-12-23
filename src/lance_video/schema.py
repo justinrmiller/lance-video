@@ -9,6 +9,7 @@ VISION_EMBED_DIM = 1152  # google/siglip2-so400m-patch14-384 (same dim as SigLIP
 
 VIDEOS_TABLE = "videos"
 SEGMENTS_TABLE = "segments"
+FRAMES_TABLE = "frames"
 METADATA_TABLE = "_metadata"
 
 # Blob storage opt-in: tagging a `large_binary` column with
@@ -52,6 +53,26 @@ segments_schema = pa.schema(
         pa.field("text_embedding", pa.list_(pa.float32(), TEXT_EMBED_DIM)),
         pa.field("visual_embedding", pa.list_(pa.float32(), VISION_EMBED_DIM)),
         pa.field("clip_bytes", pa.large_binary(), metadata=_BLOB_METADATA),
+        pa.field("keyframe_jpeg", pa.large_binary(), metadata=_BLOB_METADATA),
+    ]
+)
+
+
+# Additional frames for segments sampled with `frames_per_segment > 1`. The main
+# keyframe stays on `segments`, so single-frame stores leave this empty. Column
+# names shared with `segments` mean the same thing, which lets one SQL filter
+# apply to both tables; `keyframe_t_s` is this frame's own timestamp.
+frames_schema = pa.schema(
+    [
+        pa.field("segment_id", pa.string()),
+        pa.field("video_id", pa.string()),
+        pa.field("idx", pa.int32()),
+        pa.field("start_s", pa.float32()),
+        pa.field("end_s", pa.float32()),
+        pa.field("keyframe_t_s", pa.float32()),
+        pa.field("text", pa.string()),
+        pa.field("frames_per_segment", pa.int32()),  # setting used at ingest
+        pa.field("visual_embedding", pa.list_(pa.float32(), VISION_EMBED_DIM)),
         pa.field("keyframe_jpeg", pa.large_binary(), metadata=_BLOB_METADATA),
     ]
 )
