@@ -418,3 +418,17 @@ def test_assert_or_set_matching_models_skips_rewrite(tmp_path: Path) -> None:
     v_before = tables.metadata.version
     assert_or_set_embedding_models(tables, text_embed_model="text-a", vision_embed_model="vis-a")
     assert tables.metadata.version == v_before
+
+
+def test_remote_uri_helpers() -> None:
+    from lance_video.store import is_remote_uri, normalize_db_path
+
+    uri = "s3://my-bucket/lance-video.db"
+    assert is_remote_uri(uri) is True
+    assert is_remote_uri("gs://bucket/db") is True
+    assert is_remote_uri("./local.db") is False
+    assert normalize_db_path(uri) == uri
+    assert isinstance(normalize_db_path(uri), str)
+    local = normalize_db_path("./local.db")
+    assert isinstance(local, Path)
+    assert local == Path("./local.db")

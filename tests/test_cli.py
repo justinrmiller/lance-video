@@ -434,3 +434,132 @@ def test_ui_command_forwards_args_to_launch(
     assert calls == [
         {"db_path": db_path, "host": "0.0.0.0", "port": 9000, "device": "cpu", "share": False}
     ]
+
+
+def test_cli_preserves_remote_uri_db_path(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import lance_video.ui_app as ui_app
+    from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
+
+    uri = "s3://example-bucket/lance-video.db"
+    connected: list[str] = []
+
+    def _fake_connect(target: Path | str) -> object:
+        connected.append(str(target))
+        return object()
+
+    monkeypatch.setattr(cli_mod.store, "connect", _fake_connect)
+    monkeypatch.setattr(cli_mod.store, "ensure_tables", lambda _db: object())
+    monkeypatch.setattr(
+        cli_mod.search,
+        "db_info",
+        lambda _t, *, db_path=None: cli_mod.search.DBInfo(
+            db_path=str(db_path),
+            videos=0,
+            segments=0,
+            text_embed_model=None,
+            vision_embed_model=None,
+            segment_indexes=[],
+        ),
+    )
+    monkeypatch.setattr(
+        cli_mod.search,
+        "ensure_indexes",
+        lambda _t, *, replace=False: cli_mod.search.IndexStatus("ok", "skipped", "skipped"),
+    )
+    monkeypatch.setattr(cli_mod.store, "get_embedding_models", lambda _t: (None, None))
+    monkeypatch.setattr(cli_mod.store, "assert_or_set_embedding_models", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli_mod, "get_transcriber", lambda *a, **kw: fake_transcriber())
+    monkeypatch.setattr(cli_mod, "get_text_embedder", lambda *a, **kw: fake_text_embedder())
+    monkeypatch.setattr(cli_mod, "get_vision_embedder", lambda *a, **kw: fake_vision_embedder())
+    monkeypatch.setattr(cli_mod.search, "search_text", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        cli_mod.pipeline,
+        "process_directory",
+        lambda root, *_a, **_kw: cli_mod.pipeline.BatchResult(root=root),
+    )
+    ui_calls: list[object] = []
+    monkeypatch.setattr(ui_app, "launch", lambda **kw: ui_calls.append(kw["db_path"]))
+
+    assert runner.invoke(app, ["info", "--db-path", uri]).exit_code == 0
+    assert runner.invoke(app, ["reindex", "--db-path", uri]).exit_code == 0
+    assert runner.invoke(app, ["search", "hi", "--mode", "text", "--db-path", uri]).exit_code == 0
+    assert runner.invoke(app, ["ingest", str(fixture_video), "--db-path", uri]).exit_code == 0
+    assert runner.invoke(app, ["ui", "--db-path", uri]).exit_code == 0
+    assert connected == [uri, uri, uri, uri]
+    assert ui_calls == [uri]
+
+
+def test_cli_validation_hardening(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    db_path = _build_ingested_db(tmp_path, fixture_video, monkeypatch)
+    qimg = tmp_path / "q.jpg"
+    Image.new("RGB", (16, 16), (255, 0, 0)).save(qimg)
+    adir = tmp_path / "adir"
+    adir.mkdir()
+
+    # Invalid ingest Config -> exit 2 (not uncaught ValidationError).
+    r_seg = runner.invoke(
+        app, ["ingest", str(fixture_video), "--segment-seconds", "0", "--db-path", str(db_path)]
+    )
+    assert r_seg.exit_code == 2
+    assert "invalid configuration" in r_seg.stderr
+
+    r_dev_ing = runner.invoke(
+        app, ["ingest", str(fixture_video), "--device", "tpu", "--db-path", str(db_path)]
+    )
+    assert r_dev_ing.exit_code == 2
+    assert "invalid configuration" in r_dev_ing.stderr
+
+    # Invalid search device.
+    r_dev = runner.invoke(app, ["search", "hi", "--device", "tpu", "--db-path", str(db_path)])
+    assert r_dev.exit_code == 2
+    assert "unknown device" in r_dev.stderr
+
+    # --image rejected in text and multi modes.
+    for mode in ("text", "multi"):
+        r = runner.invoke(
+            app,
+            ["search", "hi", "--mode", mode, "--image", str(qimg), "--db-path", str(db_path)],
+        )
+        assert r.exit_code == 2
+        assert "only supported in visual mode" in r.stderr
+
+    # Whitespace-only queries rejected.
+    assert (
+        runner.invoke(app, ["search", "   ", "--mode", "text", "--db-path", str(db_path)]).exit_code
+        == 2
+    )
+    assert (
+        runner.invoke(
+            app, ["search", "   ", "--mode", "multi", "--db-path", str(db_path)]
+        ).exit_code
+        == 2
+    )
+
+    # visual rejects both query and --image, and rejects directory passed as --image.
+    r_both = runner.invoke(
+        app,
+        ["search", "red", "--mode", "visual", "--image", str(qimg), "--db-path", str(db_path)],
+    )
+    assert r_both.exit_code == 2
+    assert "not both" in r_both.stderr
+
+    r_dir = runner.invoke(
+        app,
+        ["search", "", "--mode", "visual", "--image", str(adir), "--db-path", str(db_path)],
+    )
+    assert r_dir.exit_code == 2
+    assert "image not found" in r_dir.stderr
+
+    # Runtime/SQL filter error exits cleanly with code 2.
+    r_sql = runner.invoke(
+        app,
+        ["search", "red", "--mode", "visual", "--filter", "1/0 = 1", "--db-path", str(db_path)],
+    )
+    assert r_sql.exit_code == 2
+    assert "search failed" in r_sql.stderr

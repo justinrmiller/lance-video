@@ -250,3 +250,19 @@ def test_1d_model_outputs_reshaped(monkeypatch: pytest.MonkeyPatch) -> None:
     assert txt_out.shape == (VISION_EMBED_DIM,)
     assert np.linalg.norm(img_out[0]) == pytest.approx(1.0, abs=1e-5)
     assert np.linalg.norm(txt_out) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_encode_images_batches_and_validates_batch_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    instances = _install_fake(monkeypatch)
+    emb = get_vision_embedder(device="cpu")
+    images = [_solid_image((i * 40, 0, 0)) for i in range(5)]
+    out = emb.encode_images(images, batch_size=2)
+    assert out.shape == (5, VISION_EMBED_DIM)
+    assert out.dtype == np.float32
+    np.testing.assert_allclose(np.linalg.norm(out, axis=1), 1.0, atol=1e-5)
+    model, proc = instances[0]
+    assert proc.image_calls == [2, 2, 1]
+    assert model.image_feature_calls == 3
+
+    with pytest.raises(ValueError, match="batch_size"):
+        emb.encode_images(images, batch_size=0)

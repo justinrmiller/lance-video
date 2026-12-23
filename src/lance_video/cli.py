@@ -11,6 +11,7 @@ from lance_video.config import (
     FrameSamplingConfig,
     SegmentationConfig,
 )
+from lance_video.device import resolve_device
 from lance_video.embed_text import DEFAULT_TEXT_MODEL, get_text_embedder
 from lance_video.embed_vision import DEFAULT_VISION_MODEL, get_vision_embedder
 from lance_video.transcribe import get_transcriber
@@ -35,6 +36,14 @@ def _split_csv(value: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in value.split(",") if part.strip())
 
 
+def _resolve_db_path(db_path: str, *, must_exist: bool = False) -> Path | str:
+    target = store.normalize_db_path(db_path)
+    if must_exist and isinstance(target, Path) and not target.exists():
+        typer.echo(f"no database at {target}", err=True)
+        raise typer.Exit(code=2)
+    return target
+
+
 @app.command()
 def ingest(
     path: Path = typer.Argument(..., exists=True, help="Directory to walk, or a single video."),
@@ -55,35 +64,42 @@ def ingest(
     whisper_model: str = typer.Option("small.en", "--whisper-model"),
     text_embed_model: str = typer.Option(DEFAULT_TEXT_MODEL, "--text-embed-model"),
     vision_embed_model: str = typer.Option(DEFAULT_VISION_MODEL, "--vision-embed-model"),
-    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
     include: str = typer.Option(",".join(DEFAULT_INCLUDE), "--include"),
     exclude: str = typer.Option("", "--exclude"),
     force: bool = typer.Option(False, "--force", help="Re-ingest even if already indexed."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Walk + probe + list files; no writes."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Walk + list matched files; no probe or writes."
+    ),
 ) -> None:
     """Index a directory (or a single video) into the LanceDB store."""
-    cfg = Config(
-        segmentation=SegmentationConfig(
-            segment_seconds=segment_seconds,
-            overlap_seconds=overlap_seconds,
-            merge_short_tail=merge_short_tail,
-            min_tail_seconds=min_tail_seconds,
-            sentence_snap_tolerance_seconds=sentence_snap_tolerance,
-        ),
-        frames=FrameSamplingConfig(
-            position=frame_position,
-            jpeg_quality=frame_jpeg_quality,
-            max_long_edge=frame_max_long_edge,
-        ),
-        whisper_model=whisper_model,
-        text_embed_model=text_embed_model,
-        vision_embed_model=vision_embed_model,
-        device=device,
-        db_path=db_path,
-        include=_split_csv(include) or DEFAULT_INCLUDE,
-        exclude=_split_csv(exclude),
-        workers=workers,
-    )
+    target_db = _resolve_db_path(db_path)
+    try:
+        cfg = Config(
+            segmentation=SegmentationConfig(
+                segment_seconds=segment_seconds,
+                overlap_seconds=overlap_seconds,
+                merge_short_tail=merge_short_tail,
+                min_tail_seconds=min_tail_seconds,
+                sentence_snap_tolerance_seconds=sentence_snap_tolerance,
+            ),
+            frames=FrameSamplingConfig(
+                position=frame_position,
+                jpeg_quality=frame_jpeg_quality,
+                max_long_edge=frame_max_long_edge,
+            ),
+            whisper_model=whisper_model,
+            text_embed_model=text_embed_model,
+            vision_embed_model=vision_embed_model,
+            device=device,
+            db_path=target_db,
+            include=_split_csv(include) or DEFAULT_INCLUDE,
+            exclude=_split_csv(exclude),
+            workers=workers,
+        )
+    except ValueError as exc:
+        typer.echo(f"invalid configuration: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
 
     paths = discovery.walk(path, include=cfg.include, exclude=cfg.exclude)
     if not paths:
@@ -151,7 +167,7 @@ def search_cmd(
     mode: str = typer.Option("text", "--mode", help="text | visual | multi"),
     visual_weight: float = typer.Option(0.4, "--visual-weight", min=0.0, max=1.0),
     sql_filter: str | None = typer.Option(None, "--filter", help="SQL WHERE expression"),
-    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
     device: str = typer.Option("auto", "--device"),
     text_embed_model: str | None = typer.Option(None, "--text-embed-model"),
     vision_embed_model: str | None = typer.Option(None, "--vision-embed-model"),
@@ -160,11 +176,35 @@ def search_cmd(
     if mode not in {"text", "visual", "multi"}:
         typer.echo(f"unknown --mode {mode!r}; expected text | visual | multi", err=True)
         raise typer.Exit(code=2)
-    if not db_path.exists():
-        typer.echo(f"no database at {db_path}", err=True)
+    try:
+        resolve_device(device)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+
+    q = query.strip()
+    if mode in {"text", "multi"} and image is not None:
+        typer.echo("--image is only supported in visual mode", err=True)
+        raise typer.Exit(code=2)
+    if mode == "text" and not q:
+        typer.echo("text mode requires a QUERY string", err=True)
+        raise typer.Exit(code=2)
+    if mode == "visual":
+        if image is not None and q:
+            typer.echo("visual mode accepts either QUERY or --image, not both", err=True)
+            raise typer.Exit(code=2)
+        if image is None and not q:
+            typer.echo("visual mode requires QUERY or --image", err=True)
+            raise typer.Exit(code=2)
+        if image is not None and not image.is_file():
+            typer.echo(f"image not found: {image}", err=True)
+            raise typer.Exit(code=2)
+    if mode == "multi" and not q:
+        typer.echo("multi mode requires a QUERY string", err=True)
         raise typer.Exit(code=2)
 
-    db = store.connect(db_path)
+    target_db = _resolve_db_path(db_path, must_exist=True)
+    db = store.connect(target_db)
     tables = store.ensure_tables(db)
 
     # Default models come from what the DB was built with; fall back to built-in defaults.
@@ -172,43 +212,35 @@ def search_cmd(
     text_model = text_embed_model or stored_text or DEFAULT_TEXT_MODEL
     vision_model = vision_embed_model or stored_vision or DEFAULT_VISION_MODEL
 
-    if mode == "text":
-        if not query:
-            typer.echo("text mode requires a QUERY string", err=True)
-            raise typer.Exit(code=2)
-        text_embedder = get_text_embedder(text_model, device=device)
-        hits = search.search_text(tables, text_embedder, query, limit=limit, sql_filter=sql_filter)
-    elif mode == "visual":
-        if image is None and not query:
-            typer.echo("visual mode requires QUERY or --image", err=True)
-            raise typer.Exit(code=2)
-        if image is not None and not image.exists():
-            typer.echo(f"image not found: {image}", err=True)
-            raise typer.Exit(code=2)
-        vision_embedder = get_vision_embedder(vision_model, device=device)
-        hits = search.search_visual(
-            tables,
-            vision_embedder,
-            query=query if image is None else None,
-            image=image,
-            limit=limit,
-            sql_filter=sql_filter,
-        )
-    else:  # multi
-        if not query:
-            typer.echo("multi mode requires a QUERY string", err=True)
-            raise typer.Exit(code=2)
-        text_embedder = get_text_embedder(text_model, device=device)
-        vision_embedder = get_vision_embedder(vision_model, device=device)
-        hits = search.search_multi(
-            tables,
-            text_embedder,
-            vision_embedder,
-            query,
-            limit=limit,
-            visual_weight=visual_weight,
-            sql_filter=sql_filter,
-        )
+    try:
+        if mode == "text":
+            text_embedder = get_text_embedder(text_model, device=device)
+            hits = search.search_text(tables, text_embedder, q, limit=limit, sql_filter=sql_filter)
+        elif mode == "visual":
+            vision_embedder = get_vision_embedder(vision_model, device=device)
+            hits = search.search_visual(
+                tables,
+                vision_embedder,
+                query=q if image is None else None,
+                image=image,
+                limit=limit,
+                sql_filter=sql_filter,
+            )
+        else:  # multi
+            text_embedder = get_text_embedder(text_model, device=device)
+            vision_embedder = get_vision_embedder(vision_model, device=device)
+            hits = search.search_multi(
+                tables,
+                text_embedder,
+                vision_embedder,
+                q,
+                limit=limit,
+                visual_weight=visual_weight,
+                sql_filter=sql_filter,
+            )
+    except (ValueError, RuntimeError) as exc:
+        typer.echo(f"search failed: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
 
     if not hits:
         typer.echo("no results")
@@ -227,15 +259,13 @@ def search_cmd(
 
 @app.command("info")
 def info_cmd(
-    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
 ) -> None:
     """Report row counts, embedding models, and segment-table indexes."""
-    if not db_path.exists():
-        typer.echo(f"no database at {db_path}", err=True)
-        raise typer.Exit(code=2)
-    db = store.connect(db_path)
+    target_db = _resolve_db_path(db_path, must_exist=True)
+    db = store.connect(target_db)
     tables = store.ensure_tables(db)
-    info = search.db_info(tables, db_path=db_path)
+    info = search.db_info(tables, db_path=target_db)
 
     typer.echo(f"db: {info.db_path}")
     typer.echo(f"videos:   {info.videos}")
@@ -253,13 +283,11 @@ def info_cmd(
 
 @app.command("reindex")
 def reindex_cmd(
-    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
 ) -> None:
     """Drop and rebuild the FTS + vector indexes on the `segments` table."""
-    if not db_path.exists():
-        typer.echo(f"no database at {db_path}", err=True)
-        raise typer.Exit(code=2)
-    db = store.connect(db_path)
+    target_db = _resolve_db_path(db_path, must_exist=True)
+    db = store.connect(target_db)
     tables = store.ensure_tables(db)
     status = search.ensure_indexes(tables, replace=True)
     typer.echo(f"fts_text:           {status.fts_text}")
@@ -269,7 +297,7 @@ def reindex_cmd(
 
 @app.command("ui")
 def ui_cmd(
-    db_path: Path = typer.Option(Path("./lance-video.db"), "--db-path"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
     host: str = typer.Option("127.0.0.1", "--host"),
     port: int = typer.Option(7860, "--port"),
     device: str = typer.Option("auto", "--device"),
@@ -285,7 +313,7 @@ def ui_cmd(
     # `lance-video --help` to pay for it.
     from lance_video.ui_app import launch
 
-    launch(db_path=db_path, host=host, port=port, device=device, share=share)
+    launch(db_path=_resolve_db_path(db_path), host=host, port=port, device=device, share=share)
 
 
 def main() -> None:

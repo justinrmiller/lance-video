@@ -150,6 +150,10 @@ class SegmentStage:
             ctx.cfg.segmentation,
             ctx.transcript.words,
         )
+        if not windows:
+            raise ValueError(
+                f"no segments computed for {ctx.path} (duration_s={ctx.meta.duration_s})"
+            )
         vid = video_id_for_path(ctx.path)
         frame_eps = (1.0 / ctx.meta.fps) if ctx.meta.fps > 0 else 0.05
         max_keyframe_t = max(0.0, ctx.meta.duration_s - frame_eps)
@@ -287,8 +291,6 @@ class WriteStage:
             overlap_seconds=ctx.cfg.segmentation.overlap_seconds,
             transcript_full=ctx.transcript.full_text,
         )
-        upsert_video(ctx.tables, video_row)
-
         seg_rows = []
         for s in ctx.segments:
             assert s.clip_bytes is not None
@@ -310,7 +312,10 @@ class WriteStage:
                     keyframe_jpeg=s.keyframe_jpeg,
                 )
             )
+        # Write segments first so a failure never leaves an orphan `videos` row
+        # that would cause subsequent ingests to skip the file as already indexed.
         upsert_segments(ctx.tables, seg_rows)
+        upsert_video(ctx.tables, video_row)
         return StageResult(ok=True, note=f"wrote {len(seg_rows)} segments")
 
 

@@ -92,3 +92,38 @@ def test_max_long_edge_must_be_positive() -> None:
         FrameSamplingConfig(max_long_edge=0)
     with pytest.raises(ValidationError):
         FrameSamplingConfig(max_long_edge=-10)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_segmentation_rejects_non_finite_values(bad: float) -> None:
+    with pytest.raises(ValidationError):
+        SegmentationConfig(segment_seconds=bad)
+    with pytest.raises(ValidationError):
+        SegmentationConfig(overlap_seconds=bad)
+    with pytest.raises(ValidationError):
+        SegmentationConfig(min_tail_seconds=bad)
+    with pytest.raises(ValidationError):
+        SegmentationConfig(sentence_snap_tolerance_seconds=bad)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_frame_position_rejects_non_finite(bad: float) -> None:
+    with pytest.raises(ValidationError, match="finite"):
+        FrameSamplingConfig(position=bad)
+
+
+def test_config_validates_device_and_preserves_remote_uri() -> None:
+    from pathlib import Path
+
+    from lance_video.config import Config
+
+    with pytest.raises(ValidationError, match="unknown device"):
+        Config(device="tpu")
+
+    remote = Config(db_path="s3://my-bucket/db")
+    assert remote.db_path == "s3://my-bucket/db"
+    assert isinstance(remote.db_path, str)
+
+    local = Config(db_path="./local.db")
+    assert local.db_path == Path("./local.db")
+    assert isinstance(local.db_path, Path)

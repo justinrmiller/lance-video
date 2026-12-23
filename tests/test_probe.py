@@ -115,3 +115,187 @@ def test_probe_prefers_shorter_video_duration_and_parses_na_and_zero_fps(
     meta2 = get_meta(target)
     assert meta2.duration_s == pytest.approx(4.0)
     assert meta2.fps == 0.0
+
+
+def test_probe_skips_attached_pic_cover_art(tmp_path: Path) -> None:
+    from PIL import Image
+
+    cover = tmp_path / "cover.jpg"
+    Image.new("RGB", (64, 64), (255, 0, 0)).save(cover)
+
+    audio_with_cover = tmp_path / "audio_cover.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-i",
+            str(cover),
+            "-map",
+            "0:a",
+            "-map",
+            "1:v",
+            "-c:a",
+            "aac",
+            "-c:v",
+            "mjpeg",
+            "-disposition:v:0",
+            "attached_pic",
+            str(audio_with_cover),
+        ],
+        check=True,
+    )
+    with pytest.raises(ProbeError, match="no video stream"):
+        get_meta(audio_with_cover)
+
+    # ffmpeg's MP4 muxer preserves attached_pic (whereas its MKV muxer drops it);
+    # test both a real MP4 with cover art and a mocked payload with attached_pic first.
+    mp4_with_cover = tmp_path / "with_cover.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(cover),
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x240:rate=25",
+            "-map",
+            "0:v",
+            "-map",
+            "1:v",
+            "-c:v:0",
+            "mjpeg",
+            "-disposition:v:0",
+            "attached_pic",
+            "-c:v:1",
+            "libx264",
+            str(mp4_with_cover),
+        ],
+        check=True,
+    )
+    meta = get_meta(mp4_with_cover)
+    assert meta.codec == "h264"
+    assert meta.width == 320
+    assert meta.height == 240
+
+
+def test_probe_skips_leading_attached_pic_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "leading_cover.mp4"
+    target.write_bytes(b"data")
+    payload = json.dumps(
+        {
+            "format": {"duration": "5.0", "size": "4"},
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "mjpeg",
+                    "width": 64,
+                    "height": 64,
+                    "disposition": {"attached_pic": 1},
+                },
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 320,
+                    "height": 240,
+                    "avg_frame_rate": "25/1",
+                    "disposition": {"attached_pic": 0},
+                },
+            ],
+        }
+    )
+    monkeypatch.setattr(
+        probe_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout=payload, stderr=""),
+    )
+    meta = get_meta(target)
+    assert meta.codec == "h264"
+    assert meta.width == 320
+    assert meta.height == 240
+
+
+def test_probe_duration_tag_and_nonneg_int_parsing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert probe_mod._parse_duration_tag(None) is None
+    assert probe_mod._parse_duration_tag("N/A") is None
+    assert probe_mod._parse_duration_tag("12:34") is None
+    assert probe_mod._parse_duration_tag("00:xx:01") is None
+    assert probe_mod._parse_duration_tag("00:00:nan") is None
+    assert probe_mod._parse_duration_tag("-1:00:00") is None
+    assert probe_mod._parse_duration_tag("00:00:00") is None
+    assert probe_mod._parse_duration_tag("01:02:03.5") == pytest.approx(3723.5)
+
+    assert probe_mod._parse_nonneg_int(None, default=7) == 7
+    assert probe_mod._parse_nonneg_int("N/A", default=7) == 7
+    assert probe_mod._parse_nonneg_int("bad", default=7) == 7
+    assert probe_mod._parse_nonneg_int(-5, default=7) == 7
+    assert probe_mod._parse_nonneg_int("640", default=0) == 640
+
+    target = tmp_path / "tagged.mkv"
+    target.write_bytes(b"123456")
+    payload = json.dumps(
+        {
+            "format": {"duration": "20.0", "size": "N/A"},
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "avg_frame_rate": "25/1",
+                    "width": "N/A",
+                    "height": "480",
+                    "codec_name": "vp9",
+                    "tags": {"DURATION": "00:00:12.500000000"},
+                }
+            ],
+        }
+    )
+    monkeypatch.setattr(
+        probe_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout=payload, stderr=""),
+    )
+    meta = get_meta(target)
+    assert meta.duration_s == pytest.approx(12.5)
+    assert meta.width == 0
+    assert meta.height == 480
+    assert meta.size_bytes == 6
+
+    payload_no_tag = json.dumps(
+        {
+            "format": {"duration": "8.0"},
+            "streams": [{"codec_type": "video", "tags": {"language": "eng"}}],
+        }
+    )
+    monkeypatch.setattr(
+        probe_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout=payload_no_tag, stderr=""),
+    )
+    assert get_meta(target).duration_s == pytest.approx(8.0)
+
+    payload_bad_tags = json.dumps(
+        {
+            "format": {"duration": "9.0"},
+            "streams": [{"codec_type": "video", "tags": "not-a-dict"}],
+        }
+    )
+    monkeypatch.setattr(
+        probe_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout=payload_bad_tags, stderr=""),
+    )
+    assert get_meta(target).duration_s == pytest.approx(9.0)

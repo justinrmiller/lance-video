@@ -31,13 +31,13 @@ uv run lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.
 | `--text-embed-model` | e5-instruct | Must match the store's model unless `--force`. |
 | `--vision-embed-model` | siglip2-so400m | Must match the store's model unless `--force`. |
 | `--db-path` | `./lance-video.db` | LanceDB location (local dir or `s3://…`). |
-| `--include` | `*.mp4,*.mkv,*.mov,*.webm` | Comma-separated include globs. |
-| `--exclude` | (none) | Comma-separated exclude globs. |
+| `--include` | `*.mp4,*.mkv,*.mov,*.webm` | Comma-separated case-insensitive include globs. |
+| `--exclude` | (none) | Comma-separated case-insensitive exclude globs. |
 | `--force` | off | Re-ingest even if already indexed; also allows switching embedding models. |
-| `--dry-run` | off | Walk + list matched files; no probe/write. |
+| `--dry-run` | off | Walk + list matched files; no probe or writes. |
 
-Exit codes: `1` if nothing matched, `2` if any video failed (or on an embedding
-model mismatch).
+Exit codes: `1` if nothing matched, `2` if any video failed, on invalid flags, or
+on an embedding model mismatch.
 
 ### `search`
 
@@ -51,12 +51,12 @@ uv run lance-video search "computer chronicles"      --mode multi --visual-weigh
 | Flag | Default | Notes |
 |---|---|---|
 | `QUERY` (arg) | `""` | Text query; omit only when using `--image` in visual mode. |
-| `--image` | — | Image file to use as a visual query. |
+| `--image` | — | Image file to use as a visual query (`visual` mode only; don't pass `QUERY` too). |
 | `--mode` | `text` | `text` / `visual` / `multi`. |
 | `--limit` | `10` | Max hits. |
 | `--visual-weight` | `0.4` | `multi` only; weight on the SigLIP leg, in `[0, 1]`. |
 | `--filter` | — | Raw SQL `WHERE` applied before fusion. |
-| `--db-path` | `./lance-video.db` | Must exist. |
+| `--db-path` | `./lance-video.db` | Local path (must exist) or remote URI such as `s3://…`. |
 | `--device` | `auto` | Device for query encoding. |
 | `--text-embed-model` / `--vision-embed-model` | store's, then default | Override the encoder used for the query. |
 
@@ -67,11 +67,12 @@ text snippet, and a `file://…#t=` deep link.
 ### `info`
 
 Prints DB path, video/segment counts, the persisted embedding models, and every
-index on the `segments` table.
+index on the `segments` table. Accepts local paths (must exist) or `s3://…` URIs.
 
 ### `reindex`
 
 Drops and rebuilds the FTS + vector indexes (`ensure_indexes(replace=True)`).
+Accepts local paths (must exist) or `s3://…` URIs.
 
 ### `ui`
 
@@ -79,7 +80,7 @@ Launches the Gradio app.
 
 | Flag | Default |
 |---|---|
-| `--db-path` | `./lance-video.db` |
+| `--db-path` | `./lance-video.db` (local dir or `s3://…`) |
 | `--host` | `127.0.0.1` |
 | `--port` | `7860` |
 | `--device` | `auto` |
@@ -103,25 +104,30 @@ and unit-tested without Gradio (`tests/test_ui_app.py`).
   **Visual weight** sliders, an optional **Query image** upload, and an optional
   **SQL filter**.
 - Results render as a **table** (`gr.Dataframe`, columns `# · score · path ·
-  time · text`) above the video player. `run_search` returns `(table_rows,
+  time · text`) **below** the video player. `run_search` returns `(table_rows,
   raw_hits)`; the raw hits are stashed in a `gr.State`.
 - **Click a row** → `results_table.select` → `_on_select` resolves the row index
   against the stashed hits and `play_clip` streams that segment's `clip_bytes`
   into the `gr.Video` player above the table.
 
 ### Ingest tab
-Runs the full pipeline from the browser. Point at a directory, set include /
-exclude globs, **Discover** to preview matches, tune the segmentation / frame
-sliders, then **Run ingest** — a streaming generator yields `(progress, log)`
-after each video. **Cancel** terminates the generator between videos (the
-in-flight video finishes first). Embedders + transcriber load lazily on first
-run, so the Search tab never pays the Whisper load cost.
+Runs the full pipeline from the browser. Point at a directory (or single file),
+set case-insensitive include / exclude globs, **Discover** to preview matches,
+tune the segmentation sliders (including `min_tail_seconds`) and frame sliders,
+then **Run ingest** — a streaming generator yields `(progress, log)` after each
+video. **Cancel** terminates the generator between videos (the in-flight video
+finishes first). The Whisper transcriber loads lazily on first run; the search
+embedders load at app start.
 
 ### Database tab
-Stats markdown (counts, embedding models, indexes); a videos dataframe (click a
-row to drill into its segments); a **Rebuild indexes** button; and a collapsed
-"Danger zone" that deletes the selected video and its segments behind an "I
-understand" checkbox.
+Auto-refreshes when you switch to it. Shows stats markdown (counts, embedding
+models, indexes); a videos dataframe (click a row to drill into its segments);
+a **Rebuild indexes** button (updates stats); and a collapsed "Danger zone" that
+deletes the selected video and its segments behind an "I understand" checkbox.
+
+### Guide tab
+An in-app reference explaining how the **Search**, **Ingest**, **Database**, and
+**Guide** tabs work and what each control does.
 
 > Note: the model identifiers used by the UI Ingest tab come from `ctx` (resolved
 > from the store's `_metadata` or the defaults), so ingesting through the UI

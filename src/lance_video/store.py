@@ -132,6 +132,18 @@ class StoreTables:
     metadata: lancedb.table.Table
 
 
+def is_remote_uri(db_path: Path | str) -> bool:
+    """Return True when `db_path` has a URI scheme such as `s3://`."""
+    return "://" in str(db_path)
+
+
+def normalize_db_path(db_path: Path | str) -> Path | str:
+    """Keep remote URIs as unmodified strings; normalize local paths to `Path`."""
+    if isinstance(db_path, str) and is_remote_uri(db_path):
+        return db_path
+    return Path(db_path)
+
+
 def connect(db_path: Path | str) -> lancedb.DBConnection:
     return lancedb.connect(str(db_path))
 

@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from lance_video.device import VALID_DEVICES
 from lance_video.models import Transcript, TranscriptWord
 
 
@@ -190,6 +191,8 @@ def get_transcriber(
     Calls with the same (model_name, device, compute_type) tuple return the
     same instance; the underlying model is loaded exactly once.
     """
+    if device not in VALID_DEVICES:
+        raise ValueError(f"unknown device {device!r}; expected one of {sorted(VALID_DEVICES)}")
     # faster-whisper / CTranslate2 supports "cpu", "cuda", and "auto" — not
     # Apple's "mps". Fall back to "cpu" so callers passing a resolved torch
     # device (e.g. `ui_app.build_context` on Apple Silicon) don't crash.

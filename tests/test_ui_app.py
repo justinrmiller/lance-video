@@ -751,3 +751,98 @@ def test_launch_wires_context_app_and_server(
     assert isinstance(theme, gr.themes.Base)
     assert theme.block_title_background_fill == "none"
     assert theme.body_background_fill_dark == "#1b1b1d"
+
+
+def test_guide_markdown_and_tab_present(ctx: AppContext) -> None:
+    import gradio as gr
+
+    from lance_video.ui_app import build_app, guide_markdown
+
+    md = guide_markdown()
+    for heading in ("### Search", "### Ingest", "### Database", "### Guide"):
+        assert heading in md
+    for control in ("min_tail_seconds", "Visual weight", "Rebuild indexes", "Danger zone"):
+        assert control in md
+
+    demo = build_app(ctx)
+    tab_labels = [
+        getattr(block, "label", None) for block in demo.blocks.values() if isinstance(block, gr.Tab)
+    ]
+    assert tab_labels == ["Search", "Ingest", "Database", "Guide"]
+
+
+def test_selected_video_id_from_table_formats() -> None:
+    import pandas as pd
+
+    from lance_video.ui_app import selected_video_id_from_table
+
+    df = pd.DataFrame([{"video_id": "v1", "relative_path": "a.mp4"}, {"video_id": "v2"}])
+    assert selected_video_id_from_table(df, 0) == "v1"
+    assert selected_video_id_from_table(df, 1) == "v2"
+    assert selected_video_id_from_table(df, 2) is None
+    assert selected_video_id_from_table(df, -1) is None
+
+    df_no_col = pd.DataFrame([["v9", "b.mp4"]])
+    assert selected_video_id_from_table(df_no_col, 0) == "v9"
+
+    assert selected_video_id_from_table([["v3", "x.mp4"]], 0) == "v3"
+    assert selected_video_id_from_table([{"video_id": "v4"}], 0) == "v4"
+    assert selected_video_id_from_table({"data": [["v5", "y.mp4"]]}, 0) == "v5"
+    assert selected_video_id_from_table({"data": []}, 0) is None
+    assert selected_video_id_from_table([[]], 0) is None
+    assert selected_video_id_from_table(None, 0) is None
+
+
+def test_play_clip_empty_blob_returns_none(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "read_segment_blob", lambda *_a, **_kw: b"")
+    assert play_clip(ctx, [{"segment_id": "v:000000"}], 0) is None
+
+
+def test_run_ingest_streaming_forwards_min_tail_seconds(
+    fresh_ctx: AppContext, tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import lance_video.ui_app as ui_app
+
+    seen_min_tails: list[float] = []
+    orig_process = ui_app.pipeline.process_video
+
+    def _spy(path, root, cfg, tables, **kw):  # type: ignore[no-untyped-def]
+        seen_min_tails.append(cfg.segmentation.min_tail_seconds)
+        return orig_process(path, root, cfg, tables, **kw)
+
+    monkeypatch.setattr(ui_app.pipeline, "process_video", _spy)
+    root = tmp_path / "tail_root"
+    root.mkdir()
+    shutil.copy(fixture_video, root / "a.mp4")
+
+    list(
+        run_ingest_streaming(
+            fresh_ctx,
+            root,
+            segment_seconds=6.0,
+            merge_short_tail=True,
+            min_tail_seconds=4.5,
+        )
+    )
+    assert seen_min_tails == [4.5]
+
+
+def test_build_context_preserves_remote_uri(monkeypatch: pytest.MonkeyPatch) -> None:
+    import lance_video.ui_app as ui_app
+
+    uri = "s3://example-bucket/lance-video.db"
+    connected: list[object] = []
+    monkeypatch.setattr(
+        ui_app.store, "connect", lambda target: connected.append(target) or object()
+    )
+    monkeypatch.setattr(ui_app.store, "ensure_tables", lambda _db: object())
+    monkeypatch.setattr(ui_app.store, "get_embedding_models", lambda _t: (None, None))
+    monkeypatch.setattr(ui_app, "get_text_embedder", lambda *a, **k: fake_text_embedder())
+    monkeypatch.setattr(ui_app, "get_vision_embedder", lambda *a, **k: fake_vision_embedder())
+
+    built = build_context(uri, device="cpu")
+    assert built.db_path == uri
+    assert isinstance(built.db_path, str)
+    assert connected == [uri]

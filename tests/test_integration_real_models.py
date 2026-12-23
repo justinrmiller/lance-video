@@ -34,7 +34,7 @@ from lance_video.embed_vision import DEFAULT_VISION_MODEL, VISION_EMBED_DIM, get
 from lance_video.transcribe import get_transcriber
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("LV_INTEGRATION"),
+    os.environ.get("LV_INTEGRATION", "").strip().lower() not in {"1", "true", "yes"},
     reason="integration tests are opt-in; set LV_INTEGRATION=1 to run",
 )
 

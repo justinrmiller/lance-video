@@ -69,7 +69,7 @@ class AppContext:
     pass it through directly.
     """
 
-    db_path: Path
+    db_path: Path | str
     tables: store.StoreTables
     text_embedder: E5Embedder
     vision_embedder: SigLIPEmbedder
@@ -83,7 +83,7 @@ class AppContext:
 
 
 def build_context(
-    db_path: Path,
+    db_path: Path | str,
     *,
     device: str = "auto",
     text_model: str | None = None,
@@ -101,7 +101,7 @@ def build_context(
     the persisted metadata table), then to the project defaults — same
     precedence the `search` CLI uses.
     """
-    db_path = Path(db_path)
+    db_path = store.normalize_db_path(db_path)
 
     resolved = resolve_device(device)
 
@@ -178,13 +178,16 @@ def run_search(
     if mode_clean not in ALLOWED_MODES:
         raise ValueError(f"unknown mode {mode!r}; expected one of {ALLOWED_MODES}")
 
+    query_text = (query or "").strip()
     sql = (sql_filter or "").strip() or None
     n = max(1, int(limit))
 
     if mode_clean == "text":
-        if not query.strip():
+        if not query_text:
             raise ValueError("text mode requires a query string")
-        hits = search_mod.search_text(ctx.tables, ctx.text_embedder, query, limit=n, sql_filter=sql)
+        hits = search_mod.search_text(
+            ctx.tables, ctx.text_embedder, query_text, limit=n, sql_filter=sql
+        )
     elif mode_clean == "visual":
         if image is not None:
             hits = search_mod.search_visual(
@@ -194,24 +197,24 @@ def run_search(
                 limit=n,
                 sql_filter=sql,
             )
-        elif query.strip():
+        elif query_text:
             hits = search_mod.search_visual(
                 ctx.tables,
                 ctx.vision_embedder,
-                query=query,
+                query=query_text,
                 limit=n,
                 sql_filter=sql,
             )
         else:
             raise ValueError("visual mode requires a query string or an image")
     else:  # multi
-        if not query.strip():
+        if not query_text:
             raise ValueError("multi mode requires a query string")
         hits = search_mod.search_multi(
             ctx.tables,
             ctx.text_embedder,
             ctx.vision_embedder,
-            query,
+            query_text,
             limit=n,
             visual_weight=float(visual_weight),
             sql_filter=sql,
@@ -254,6 +257,9 @@ def play_clip(
     except KeyError:
         logger.warning("no clip_bytes for %s", hit["segment_id"])
         return None
+    if not clip:
+        logger.warning("empty clip_bytes for %s", hit["segment_id"])
+        return None
 
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
         tmp.write(clip)
@@ -274,6 +280,30 @@ VIDEOS_COLUMNS = [
     "segments",
 ]
 SEGMENTS_COLUMNS = ["idx", "start_s", "end_s", "text"]
+
+
+def selected_video_id_from_table(videos_data: Any, idx: int) -> str | None:
+    """Extract the `video_id` for row `idx` from a Gradio Dataframe value."""
+    if idx < 0 or videos_data is None:
+        return None
+    if hasattr(videos_data, "iloc"):
+        n_rows = len(videos_data)
+        if idx >= n_rows:
+            return None
+        columns = getattr(videos_data, "columns", ())
+        val = (
+            videos_data["video_id"].iloc[idx] if "video_id" in columns else videos_data.iloc[idx, 0]
+        )
+        return str(val).strip() or None
+    rows: Any = videos_data.get("data", []) if isinstance(videos_data, dict) else videos_data
+    if not isinstance(rows, (list, tuple)) or idx >= len(rows):
+        return None
+    row = rows[idx]
+    if isinstance(row, dict):
+        return str(row.get("video_id") or "").strip() or None
+    if isinstance(row, (list, tuple)) and row:
+        return str(row[0]).strip() or None
+    return None
 
 
 def list_videos(tables: store.StoreTables) -> list[dict[str, Any]]:
@@ -322,7 +352,7 @@ def list_segments_for_video(
     ]
 
 
-def db_stats_markdown(tables: store.StoreTables, db_path: Path | None = None) -> str:
+def db_stats_markdown(tables: store.StoreTables, db_path: Path | str | None = None) -> str:
     """One-shot Markdown summary for the Database tab header."""
     info = search_mod.db_info(tables, db_path=db_path)
     indices = "\n".join(f"  - {n}" for n in info.segment_indexes) or "  _(none built)_"
@@ -333,6 +363,81 @@ def db_stats_markdown(tables: store.StoreTables, db_path: Path | None = None) ->
         f"- text embed model: `{info.text_embed_model or '(not set)'}`\n"
         f"- vision embed model: `{info.vision_embed_model or '(not set)'}`\n\n"
         f"**segment indexes**\n{indices}"
+    )
+
+
+def guide_markdown() -> str:
+    """Plain-language reference for the Guide tab explaining each tab."""
+    return (
+        "## How this app works\n\n"
+        "Every tab reads from and writes to the same LanceDB store (a local folder or an "
+        "`s3://` URI). Add videos in **Ingest**, query them in **Search**, inspect or clean "
+        "up the store in **Database**, and come back to **Guide** whenever you want a quick "
+        "reminder of what a control does.\n\n"
+        "---\n\n"
+        "### Search\n"
+        "Find matching clips by what was said, what is on screen, or both.\n\n"
+        "- **Query**: Type a spoken phrase (for `text` or `multi`) or describe a visual scene "
+        "(for `visual` or `multi`).\n"
+        "- **Mode**:\n"
+        "  - `text` — searches transcripts using both meaning (e5 embeddings) and exact words "
+        "(BM25 full-text search), combined with reciprocal-rank fusion (RRF). Falls back to "
+        "embeddings alone if no FTS index exists yet.\n"
+        "  - `visual` — searches each clip's sampled keyframe using SigLIP 2 from either a "
+        "text description or an uploaded reference image.\n"
+        "  - `multi` — runs both e5 transcript search and SigLIP 2 visual search and blends "
+        "their rankings using **Visual weight**.\n"
+        "- **Limit**: Maximum number of results to return.\n"
+        "- **Visual weight (multi)**: `0.0` uses only transcript similarity, `1.0` uses only "
+        "visual similarity, and the default `0.4` leans slightly toward speech.\n"
+        "- **Query image**: Optional reference image for `visual` mode. If an image is "
+        "present, it takes precedence over the text box in `visual` mode.\n"
+        "- **SQL filter**: Optional LanceDB `WHERE` clause applied before ranking, such as "
+        "`start_s >= 60` or `idx >= 3`.\n"
+        "- **Results & playback**: Matching clips appear in the table below the video player. "
+        "Click any row to read that segment's MP4 clip out of LanceDB and play it above.\n\n"
+        "---\n\n"
+        "### Ingest\n"
+        "Index a folder of videos (or a single file) straight from the browser.\n\n"
+        "- **Videos directory**: Path to a folder or a single video file on the machine "
+        "running the app.\n"
+        "- **Include / Exclude globs**: Comma-separated filename patterns (for example "
+        "`*.mp4,*.mov`). Matching is case-insensitive, so `CLIP.MOV` still matches `*.mov`.\n"
+        "- **Discover**: Previews matching files and sizes without probing or modifying the "
+        "database.\n"
+        "- **Segmentation**:\n"
+        "  - `segment_seconds` — length of each clip window.\n"
+        "  - `overlap_seconds` — how much neighboring clips overlap (must be smaller than "
+        "`segment_seconds`).\n"
+        "  - `merge_short_tail` / `min_tail_seconds` — folds a short trailing clip into the "
+        "previous clip when the tail is shorter than `min_tail_seconds`.\n"
+        "  - `sentence_snap_tolerance_s` — shifts window edges to nearby sentence endings "
+        "within this many seconds (`0` disables snapping).\n"
+        "- **Frame sampling**: Controls which frame inside each clip is stored and visually "
+        "indexed (`position` from `0.0` start to `1.0` end), plus `jpeg_quality` and "
+        "`max_long_edge`.\n"
+        "- **`--force`**: Re-indexes videos even if they are already in the store with the "
+        "same segmentation settings (and overrides the embedding-model mismatch guard).\n"
+        "- **Run ingest / Cancel**: Processes videos one at a time, streaming progress and "
+        "logs after each file. Whisper loads lazily on the first ingest (the search embedders "
+        "load at app start), and search indexes are ensured automatically afterward. "
+        "**Cancel** stops cleanly after the current video finishes.\n\n"
+        "---\n\n"
+        "### Database\n"
+        "Inspect what is stored and run maintenance actions. This tab refreshes automatically "
+        "when you open it.\n\n"
+        "- **Summary & Refresh**: Shows the DB path, video and segment counts, persisted "
+        "embedding model names, and built segment indexes. Click **Refresh** to reload "
+        "manually.\n"
+        "- **Rebuild indexes**: Drops and rebuilds the full-text index on `text`, plus IVF "
+        "vector indexes on both embedding columns once the store has at least 256 segments.\n"
+        "- **Videos & Segments tables**: Click any video row to inspect its clips and "
+        "transcript snippets (first 160 characters) below.\n"
+        "- **Danger zone**: Permanently deletes the selected video and all of its segments "
+        "once you tick the confirmation checkbox and click **Delete selected video**.\n\n"
+        "---\n\n"
+        "### Guide\n"
+        "You are here — this tab is a read-only reference for how the other tabs work."
     )
 
 
@@ -420,6 +525,7 @@ def _build_ingest_config(
     segment_seconds: float,
     overlap_seconds: float,
     merge_short_tail: bool,
+    min_tail_seconds: float = 5.0,
     sentence_snap_tolerance: float,
     frame_position: float,
     frame_jpeg_quality: int,
@@ -436,6 +542,7 @@ def _build_ingest_config(
             segment_seconds=segment_seconds,
             overlap_seconds=overlap_seconds,
             merge_short_tail=merge_short_tail,
+            min_tail_seconds=min_tail_seconds,
             sentence_snap_tolerance_seconds=sentence_snap_tolerance,
         ),
         frames=FrameSamplingConfig(
@@ -459,6 +566,7 @@ def run_ingest_streaming(
     segment_seconds: float = 30.0,
     overlap_seconds: float = 0.0,
     merge_short_tail: bool = True,
+    min_tail_seconds: float = 5.0,
     sentence_snap_tolerance: float = 0.0,
     frame_position: float = 0.5,
     frame_jpeg_quality: int = 85,
@@ -494,6 +602,7 @@ def run_ingest_streaming(
             segment_seconds=segment_seconds,
             overlap_seconds=overlap_seconds,
             merge_short_tail=merge_short_tail,
+            min_tail_seconds=min_tail_seconds,
             sentence_snap_tolerance=sentence_snap_tolerance,
             frame_position=frame_position,
             frame_jpeg_quality=frame_jpeg_quality,
@@ -597,7 +706,7 @@ def build_app(ctx: AppContext) -> Any:
     ) -> tuple[list[list[Any]], list[dict[str, Any]]]:
         try:
             return run_search(ctx, query, mode, image, limit, sql_filter, visual_weight)
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             raise gr.Error(str(exc)) from exc
 
     def _on_select(
@@ -623,10 +732,9 @@ def build_app(ctx: AppContext) -> Any:
             idx = idx[0]
         if not isinstance(idx, int):
             return "", []
-        rows = list_videos(ctx.tables)
-        if idx < 0 or idx >= len(rows):
+        vid = selected_video_id_from_table(videos_data, idx)
+        if vid is None:
             return "", []
-        vid = rows[idx]["video_id"]
         segs = list_segments_for_video(ctx.tables, vid)
         return vid, [[r[c] for c in SEGMENTS_COLUMNS] for r in segs]
 
@@ -635,22 +743,31 @@ def build_app(ctx: AppContext) -> Any:
         videos_df = [[r[c] for c in VIDEOS_COLUMNS] for r in rows]
         return db_stats_markdown(ctx.tables, ctx.db_path), videos_df, [], ""
 
-    def _on_delete_video(video_id: str, confirm: bool) -> tuple[str, list[list[Any]]]:
+    def _on_delete_video(
+        video_id: str, confirm: bool
+    ) -> tuple[str, str, list[list[Any]], Any, Any, bool]:
         status = delete_video_action(ctx.tables, video_id, confirm=confirm)
         rows = list_videos(ctx.tables)
+        stats = db_stats_markdown(ctx.tables, ctx.db_path)
         videos_df = [[r[c] for c in VIDEOS_COLUMNS] for r in rows]
-        return status, videos_df
+        if status.startswith("deleted "):
+            return status, stats, videos_df, [], "", False
+        return status, stats, videos_df, gr.update(), gr.update(), confirm
 
-    def _on_rebuild_indexes() -> str:
-        return rebuild_indexes_action(ctx.tables)
+    def _on_rebuild_indexes() -> tuple[str, str]:
+        return (
+            rebuild_indexes_action(ctx.tables),
+            db_stats_markdown(ctx.tables, ctx.db_path),
+        )
 
     # -- Ingest tab callbacks --
     def _on_discover(root: str, include: str, exclude: str) -> list[list[Any]]:
-        inc = tuple(p.strip() for p in include.split(",") if p.strip()) or DEFAULT_INCLUDE
-        exc = tuple(p.strip() for p in exclude.split(",") if p.strip())
-        if not root:
+        root_str = (root or "").strip()
+        inc = tuple(p.strip() for p in (include or "").split(",") if p.strip()) or DEFAULT_INCLUDE
+        exc = tuple(p.strip() for p in (exclude or "").split(",") if p.strip())
+        if not root_str:
             return []
-        rows = discover_for_table(Path(root), include=inc, exclude=exc)
+        rows = discover_for_table(Path(root_str), include=inc, exclude=exc)
         return [[r[c] for c in DISCOVER_COLUMNS] for r in rows]
 
     def _on_ingest(
@@ -660,23 +777,26 @@ def build_app(ctx: AppContext) -> Any:
         segment_seconds: float,
         overlap_seconds: float,
         merge_short_tail: bool,
+        min_tail_seconds: float,
         sentence_snap_tolerance: float,
         frame_position: float,
         frame_jpeg_quality: int,
         frame_max_long_edge: int,
         force: bool,
     ) -> Iterator[tuple[float, str]]:
-        if not root:
+        root_str = (root or "").strip()
+        if not root_str:
             yield 1.0, "no path provided"
             return
-        inc = tuple(p.strip() for p in include.split(",") if p.strip()) or DEFAULT_INCLUDE
-        exc = tuple(p.strip() for p in exclude.split(",") if p.strip())
+        inc = tuple(p.strip() for p in (include or "").split(",") if p.strip()) or DEFAULT_INCLUDE
+        exc = tuple(p.strip() for p in (exclude or "").split(",") if p.strip())
         yield from run_ingest_streaming(
             ctx,
-            Path(root),
+            Path(root_str),
             segment_seconds=segment_seconds,
             overlap_seconds=overlap_seconds,
             merge_short_tail=merge_short_tail,
+            min_tail_seconds=min_tail_seconds,
             sentence_snap_tolerance=sentence_snap_tolerance,
             frame_position=frame_position,
             frame_jpeg_quality=frame_jpeg_quality,
@@ -819,6 +939,9 @@ def build_app(ctx: AppContext) -> Any:
                         )
                     with gr.Row():
                         merge_short_tail_in = gr.Checkbox(value=True, label="merge_short_tail")
+                        min_tail_seconds_in = gr.Slider(
+                            0.0, 30.0, value=5.0, step=0.5, label="min_tail_seconds"
+                        )
                         sentence_snap_in = gr.Slider(
                             0.0,
                             5.0,
@@ -867,6 +990,7 @@ def build_app(ctx: AppContext) -> Any:
                         segment_seconds_in,
                         overlap_seconds_in,
                         merge_short_tail_in,
+                        min_tail_seconds_in,
                         sentence_snap_in,
                         frame_position_in,
                         jpeg_quality_in,
@@ -878,7 +1002,7 @@ def build_app(ctx: AppContext) -> Any:
                 cancel_btn.click(fn=None, inputs=None, outputs=None, cancels=[ingest_event])
 
             # ========================== DATABASE ==========================
-            with gr.Tab("Database"):
+            with gr.Tab("Database") as database_tab:
                 with gr.Row():
                     refresh_btn = gr.Button("Refresh")
                     reindex_btn = gr.Button("Rebuild indexes")
@@ -912,6 +1036,10 @@ def build_app(ctx: AppContext) -> Any:
                     delete_btn = gr.Button("Delete selected video", variant="stop")
                     delete_status = gr.Textbox(label="Delete status", interactive=False)
 
+                database_tab.select(
+                    fn=_on_refresh_db,
+                    outputs=[stats_md, videos_table, segments_table, selected_vid],
+                )
                 refresh_btn.click(
                     fn=_on_refresh_db,
                     outputs=[stats_md, videos_table, segments_table, selected_vid],
@@ -924,9 +1052,23 @@ def build_app(ctx: AppContext) -> Any:
                 delete_btn.click(
                     fn=_on_delete_video,
                     inputs=[selected_vid, confirm_delete],
-                    outputs=[delete_status, videos_table],
+                    outputs=[
+                        delete_status,
+                        stats_md,
+                        videos_table,
+                        segments_table,
+                        selected_vid,
+                        confirm_delete,
+                    ],
                 )
-                reindex_btn.click(fn=_on_rebuild_indexes, outputs=[reindex_status])
+                reindex_btn.click(
+                    fn=_on_rebuild_indexes,
+                    outputs=[reindex_status, stats_md],
+                )
+
+            # =========================== GUIDE ============================
+            with gr.Tab("Guide"):
+                gr.Markdown(guide_markdown())
 
     return demo
 
@@ -1077,7 +1219,7 @@ def build_theme() -> gr.themes.Base:
 
 
 def launch(
-    db_path: Path,
+    db_path: Path | str,
     *,
     host: str = "127.0.0.1",
     port: int = 7860,

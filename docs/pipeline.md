@@ -49,17 +49,20 @@ in a stage is caught per-video by `process_video` and reported as a failed
 | 5 | `FrameStage` | Extract the keyframe JPEG + PIL image per segment. | `s.keyframe_jpeg`, `s.frame_image` |
 | 6 | `EmbedTextStage` | e5 `encode_passages` over segment texts. | `s.text_embedding` |
 | 7 | `EmbedVisionStage` | SigLIP `encode_images` over keyframes. | `s.visual_embedding` |
-| 8 | `WriteStage` | Build `VideoRow` + `SegmentRow`s and upsert. | LanceDB |
+| 8 | `WriteStage` | Build `SegmentRow`s + `VideoRow` and upsert segments before the video row. | LanceDB |
 
-The embed stages assert the returned vector count matches the segment count, and
-`WriteStage.is_ready` only fires once every segment has a clip, a keyframe, and
-both embeddings — so a partial context never gets written.
+The embed stages assert the returned vector count matches the segment count,
+`SegmentStage` rejects zero-duration videos that produce no segments, and
+`WriteStage` only fires once every segment has a clip, a keyframe, and both
+embeddings — writing segments before the `videos` row so a segment failure never
+leaves an orphan entry that would cause future ingests to skip the file.
 
 ## Idempotency
 
 `ProbeStage` computes `video_id_for_path` and looks for an existing `videos`
 row. If one exists **and** its `segment_seconds` / `overlap_seconds` match the
-current config (within `1e-6`), the video is marked `skipped` and downstream
+current config (`math.isclose(..., rel_tol=1e-5, abs_tol=1e-5)` to absorb
+`float32` round-trip error), the video is marked `skipped` and downstream
 stages no-op. If the segmentation config differs, it re-segments (the
 `upsert_segments` delete-then-add is scoped per `video_id`, so stale rows are
 cleaned up). `--force` bypasses the skip entirely.

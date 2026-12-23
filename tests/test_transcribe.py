@@ -330,3 +330,8 @@ def test_map_text_to_window_zero_duration_words() -> None:
     )
     assert map_text_to_window(tr, 0.0, 10.0) == "start"
     assert map_text_to_window(tr, 10.0, 20.0) == "boundary normal"
+
+
+def test_get_transcriber_rejects_unknown_device() -> None:
+    with pytest.raises(ValueError, match="unknown device"):
+        get_transcriber("small.en", device="tpu")

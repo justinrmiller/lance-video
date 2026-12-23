@@ -320,3 +320,56 @@ def test_probe_idempotency_tolerates_float32_rounding(tmp_path: Path, fixture_vi
     result = ProbeStage().run(ctx)
     assert result.skipped is True
     assert ctx.skipped is True
+
+
+def test_segment_stage_rejects_zero_duration(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lance_video import probe as probe_mod
+    from lance_video.models import VideoMeta
+    from lance_video.pipeline import process_video
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    ctx.meta = VideoMeta(
+        duration_s=0.0, fps=30.0, width=320, height=240, codec="h264", size_bytes=10
+    )
+    ctx.transcript = Transcript(words=[])
+    with pytest.raises(ValueError, match="no segments computed"):
+        SegmentStage().run(ctx)
+
+    monkeypatch.setattr(
+        probe_mod,
+        "get_meta",
+        lambda _p: VideoMeta(
+            duration_s=0.0, fps=30.0, width=320, height=240, codec="h264", size_bytes=10
+        ),
+    )
+    res = process_video(
+        fixture_video,
+        fixture_video.parent,
+        ctx.cfg,
+        ctx.tables,
+        transcriber=fake_transcriber(),
+        text_embedder=fake_text_embedder(),
+        vision_embedder=fake_vision_embedder(),
+    )
+    assert not res.ok
+    assert res.error is not None and "no segments computed" in res.error
+
+
+def test_write_stage_failure_does_not_leave_orphan_video_row(
+    tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lance_video import stages as stages_mod
+
+    ctx = _build_ctx(tmp_path, fixture_video)
+    for stage in DEFAULT_STAGES[:-1]:
+        stage.run(ctx)
+
+    def _boom(*_a: object, **_kw: object) -> int:
+        raise RuntimeError("segment write failed")
+
+    monkeypatch.setattr(stages_mod, "upsert_segments", _boom)
+    with pytest.raises(RuntimeError, match="segment write failed"):
+        WriteStage().run(ctx)
+    assert ctx.tables.videos.count_rows() == 0

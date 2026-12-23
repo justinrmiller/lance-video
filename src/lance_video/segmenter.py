@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from lance_video.config import SegmentationConfig
 from lance_video.models import TranscriptWord
 
@@ -10,7 +12,7 @@ def compute_segments(
     transcript: list[TranscriptWord] | None = None,
 ) -> list[tuple[float, float]]:
     """Return list of (start_s, end_s) tuples covering [0, duration_s]."""
-    if duration_s <= 0:
+    if not math.isfinite(duration_s) or duration_s <= 0:
         return []
     if duration_s <= cfg.segment_seconds:
         return [(0.0, duration_s)]

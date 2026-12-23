@@ -24,7 +24,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
           python-version: "3.14"
@@ -33,7 +33,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Lint (ruff)
-        run: uv run ruff check src tests lance-video-landing-site/make_assets.py
+        run: uv run ruff check src tests scripts lance-video-landing-site/make_assets.py
 
       - name: Format check (ruff)
         run: uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py

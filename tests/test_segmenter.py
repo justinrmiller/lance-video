@@ -253,3 +253,8 @@ def test_sentence_snap_ignores_out_of_range_timestamps(make_transcript) -> None:
     )
     segs = compute_segments(20.0, cfg, transcript)
     assert segs == [(0.0, 10.0), (10.0, 20.0)]
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_non_finite_duration_returns_empty(bad: float) -> None:
+    assert compute_segments(bad, SegmentationConfig()) == []

@@ -41,14 +41,15 @@ BLOB_METADATA_VALUE = b"true"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db-path", type=Path, default=Path("./lance-video.db"))
+    parser.add_argument("--db-path", type=str, default="./lance-video.db")
     args = parser.parse_args()
 
-    if not args.db_path.exists():
-        print(f"error: no database at {args.db_path}", file=sys.stderr)
+    db_target = store.normalize_db_path(args.db_path)
+    if isinstance(db_target, Path) and not db_target.exists():
+        print(f"error: no database at {db_target}", file=sys.stderr)
         return 2
 
-    db = store.connect(args.db_path)
+    db = store.connect(db_target)
     tables = store.ensure_tables(db)
     ds = tables.segments.to_lance()
 

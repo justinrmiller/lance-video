@@ -69,7 +69,7 @@ Detailed reference docs live in [`docs/`](docs/README.md):
 git clone <this repo>
 cd lance-video
 uv sync
-uv run pytest -v     # 284 passed, 6 skipped
+uv run pytest -v     # 337 passed, 6 skipped
 ```
 
 ### Ingest
@@ -100,27 +100,29 @@ uv run lance-video ui --db-path ./lance-video.db
 # open http://127.0.0.1:7860
 ```
 
-The UI is a Gradio Blocks app with three tabs:
+The UI is a Gradio Blocks app with four tabs:
 
 **Search**
 - **Free-form text query** — no menu, no pre-computed vectors. Each query is encoded server-side on click.
 - **Mode switcher** — `text` (e5 + FTS hybrid), `visual` (SigLIP 2 cross-modal), `multi` (RRF blend of both).
 - **Image upload** — drop in any image; SigLIP 2 encodes it and searches against `visual_embedding`.
 - **SQL filter** — pass a `WHERE` expression like `start_s >= 60` straight to LanceDB.
-- **Results table** — a `gr.Dataframe` of hits (`# · score · path · time · text`), rendered above the video player.
+- **Results table** — a `gr.Dataframe` of hits (`# · score · path · time · text`), rendered below the video player.
 - **Inline clip playback** — click a row; the segment's `clip_bytes` blob column is read out, written to a tempfile, and fed to the `<video>` player with autoplay.
 
 **Ingest** — run the full pipeline from the browser.
-- Point at a videos directory, set include / exclude globs, hit **Discover** to preview the file list.
-- All `SegmentationConfig` and `FrameSamplingConfig` knobs from the CLI, plus `--force`, are exposed as sliders / checkboxes.
+- Point at a videos directory (or single file), set case-insensitive include / exclude globs, hit **Discover** to preview the file list.
+- All `SegmentationConfig` (including `min_tail_seconds`) and `FrameSamplingConfig` knobs from the CLI, plus `--force`, are exposed as sliders / checkboxes.
 - **Run ingest** kicks off a streaming generator that yields after each video: a live progress bar and a growing log keep you informed. **Cancel** terminates the generator (in-flight video finishes before the cancellation takes effect).
-- Embedders + transcriber are loaded lazily on first run — the Search tab doesn't pay the Whisper load cost.
+- The Whisper transcriber loads lazily on first run; the search embedders load at app start.
 
-**Database** — administer the LanceDB store.
+**Database** — administer the LanceDB store (auto-refreshes when you switch to the tab).
 - Top: stats Markdown (row counts, persisted embedding model identifiers, every index on the segments table).
 - Middle: videos dataframe; click a row to populate the segments dataframe below it.
 - Danger zone (collapsed accordion): delete the selected video + its segments, gated by an "I understand…" checkbox.
 - **Rebuild indexes** button = `lance-video reindex` (drops + creates FTS + IVF on both embedding columns).
+
+**Guide** — built-in reference explaining how the **Search**, **Ingest**, **Database**, and **Guide** tabs work and what each control does.
 
 ## Repository layout
 
@@ -149,7 +151,7 @@ lance-video/
 │   ├── search.py                  # text / visual / multi + ensure_indexes + db_info
 │   ├── ui_app.py                  # Gradio Blocks app + run_search / play_clip
 │   └── cli.py                     # typer: ingest / search / info / reindex / ui
-└── tests/                         # 284 tests (+ 6 opt-in integration tests)
+└── tests/                         # 337 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -167,7 +169,7 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                            # 284 passed, 6 skipped
+uv run pytest -v                            # 337 passed, 6 skipped
 uv run ruff check src tests                 # lint
 uv run ruff format --check src tests scripts  # formatting gate
 uv run ty check                             # static type check (Astral's `ty`)

@@ -115,11 +115,15 @@ def _rrf_fuse(
         raise ValueError(f"weights length {len(weights)} != lists length {n}")
     if labels is not None and len(labels) != n:
         raise ValueError(f"labels length {len(labels)} != lists length {n}")
+    if limit <= 0:
+        return []
     label_names = labels if labels is not None else tuple(f"src_{i}" for i in range(n))
 
     scores: dict[str, float] = {}
     components: dict[str, dict[str, float]] = {}
     for label, rows, w in zip(label_names, ranked_lists, weights, strict=True):
+        if w <= 0.0:
+            continue
         for rank, row in enumerate(rows):
             sid = row["segment_id"]
             contribution = w / (k + rank + 1)
@@ -206,6 +210,8 @@ def search_text(
     fused with RRF rather than going through LanceDB's `query_type='hybrid'`
     so we get consistent behavior regardless of which indexes exist.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
     qvec = text_embedder.encode_query(query)
     vec_rows = _vector_search(tables.segments, "text_embedding", qvec, limit * 3, sql_filter)
 
@@ -258,6 +264,8 @@ def search_visual(
     or `image` (a PIL image / bytes / path, encoded with the SigLIP image
     tower) must be supplied.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
     if (query is None) == (image is None):
         raise ValueError("provide exactly one of `query` or `image`")
 
@@ -298,19 +306,29 @@ def search_multi(
     `1 - visual_weight` is the weight on the e5-text→text ranking. The
     default is 0.4.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
     if not 0.0 <= visual_weight <= 1.0:
         raise ValueError(f"visual_weight {visual_weight} must be in [0, 1]")
 
-    text_qvec = text_embedder.encode_query(query)
-    vis_qvec = vision_embedder.encode_text(query)
-
-    text_rows = _vector_search(tables.segments, "text_embedding", text_qvec, limit * 3, sql_filter)
-    vis_rows = _vector_search(tables.segments, "visual_embedding", vis_qvec, limit * 3, sql_filter)
+    text_weight = 1.0 - visual_weight
+    text_rows: list[dict[str, Any]] = []
+    vis_rows: list[dict[str, Any]] = []
+    if text_weight > 0.0:
+        text_qvec = text_embedder.encode_query(query)
+        text_rows = _vector_search(
+            tables.segments, "text_embedding", text_qvec, limit * 3, sql_filter
+        )
+    if visual_weight > 0.0:
+        vis_qvec = vision_embedder.encode_text(query)
+        vis_rows = _vector_search(
+            tables.segments, "visual_embedding", vis_qvec, limit * 3, sql_filter
+        )
 
     fused = _normalize_fused_scores(
         _rrf_fuse(
             [text_rows, vis_rows],
-            weights=[1.0 - visual_weight, visual_weight],
+            weights=[text_weight, visual_weight],
             limit=limit,
             labels=("text", "visual"),
         )
@@ -427,7 +445,7 @@ class DBInfo:
     segment_indexes: list[str]
 
 
-def db_info(tables: store.StoreTables, *, db_path: Path | None = None) -> DBInfo:
+def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> DBInfo:
     text_model, vision_model = store.get_embedding_models(tables)
     seg_indices_raw = tables.segments.list_indices()
     seg_indices = [_index_label(i) for i in seg_indices_raw]

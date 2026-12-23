@@ -118,8 +118,8 @@
     <section class="section" id="tour" aria-labelledby="tour-title">
       <div class="wrap">
         <header class="section-head">
-          <h2 id="tour-title">Three tabs in the web UI</h2>
-          <p>Run <code>uv run lance-video ui</code> to open the browser interface. Search, index new folders, and manage your database in one place.</p>
+          <h2 id="tour-title">Inside the web UI</h2>
+          <p>Run <code>uv run lance-video ui</code> to open the browser interface. Search, index new folders, manage your database, or check the built-in Guide tab in one place.</p>
         </header>
 
         <div class="tour">
@@ -160,7 +160,7 @@
                 <li>Point it at a folder or a single file, add include or exclude patterns, and click <strong>Discover</strong> to see what will be indexed.</li>
                 <li>Choose how long each clip should be, whether clips overlap, and whether cuts snap to sentence endings.</li>
                 <li>Click <strong>Run ingest</strong> to watch progress and logs as each video finishes, or <strong>Cancel</strong> to stop cleanly between files.</li>
-                <li>Speech and search models only load when you start an ingest, so opening the app just to search stays quick.</li>
+                <li>The speech model only loads when you start an ingest, so opening the app just to search stays quick.</li>
               </ul>
               <div class="code-wrap">
                 <pre class="cli-block"><code class="cli">lance-video ingest ./videos --segment-seconds 30 --db-path ./lance-video.db</code></pre>
@@ -181,7 +181,7 @@
               <h3>Database</h3>
               <ul class="ticks">
                 <li>Check how many videos and clips are in the store, which models indexed them, and which search indexes are built.</li>
-                <li>Click any video to inspect its clips and full transcripts.</li>
+                <li>Click any video to inspect its clips and transcript snippets.</li>
                 <li>Rebuild search indexes in one click with <strong>Rebuild indexes</strong>.</li>
                 <li>Remove a video and all of its clips from the database under <strong>Danger zone</strong>.</li>
               </ul>

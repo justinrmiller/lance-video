@@ -81,21 +81,31 @@ class SigLIPEmbedder:
         self._model = model
         self._processor = processor
 
-    def encode_images(self, images: list[Image.Image | bytes]) -> np.ndarray:
+    def encode_images(
+        self,
+        images: list[Image.Image | bytes],
+        *,
+        batch_size: int = 32,
+    ) -> np.ndarray:
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
         if not images:
             return np.empty((0, VISION_EMBED_DIM), dtype=np.float32)
 
         import torch
 
-        pil_images = [_to_pil(img) for img in images]
-        inputs = self._processor(images=pil_images, return_tensors="pt").to(self.device)
-        with torch.no_grad():
-            raw = self._model.get_image_features(**inputs)
-        features = _features_to_tensor(raw)
-        arr = features.detach().cpu().numpy()
-        if arr.ndim == 1:
-            arr = arr.reshape(1, -1)
-        return _l2_normalize(arr)
+        chunks: list[np.ndarray] = []
+        for start in range(0, len(images), batch_size):
+            batch = [_to_pil(img) for img in images[start : start + batch_size]]
+            inputs = self._processor(images=batch, return_tensors="pt").to(self.device)
+            with torch.no_grad():
+                raw = self._model.get_image_features(**inputs)
+            features = _features_to_tensor(raw)
+            arr = features.detach().cpu().numpy()
+            if arr.ndim == 1:
+                arr = arr.reshape(1, -1)
+            chunks.append(arr)
+        return _l2_normalize(np.concatenate(chunks, axis=0))
 
     def encode_image(self, image: Image.Image | bytes) -> np.ndarray:
         return np.asarray(self.encode_images([image])[0], dtype=np.float32)

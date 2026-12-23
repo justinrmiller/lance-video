@@ -526,3 +526,52 @@ def test_index_label_fallbacks() -> None:
     assert _index_label(SimpleNamespace(name="idx_only", columns=[])) == "idx_only"
     assert _index_label(SimpleNamespace(name="", columns=["text"])) == "text"
     assert _index_label("raw-obj") == "'raw-obj'"
+
+
+def test_rrf_fuse_skips_zero_weight_and_nonpositive_limit() -> None:
+    a = [{"segment_id": "x"}, {"segment_id": "y"}]
+    b = [{"segment_id": "only_zero"}]
+    assert _rrf_fuse([a, b], weights=[1.0, 0.0], limit=0, labels=("a", "b")) == []
+    fused = _rrf_fuse([a, b], weights=[1.0, 0.0], limit=10, labels=("a", "b"))
+    assert [sid for sid, _, _ in fused] == ["x", "y"]
+    assert all("b" not in comp for _, _, comp in fused)
+
+
+def test_search_rejects_nonpositive_limit(ingested_db: store.StoreTables) -> None:
+    with pytest.raises(ValueError, match="limit must be >= 1"):
+        search_text(ingested_db, fake_text_embedder(), "red", limit=0)
+    with pytest.raises(ValueError, match="limit must be >= 1"):
+        search_visual(ingested_db, fake_vision_embedder(), query="red", limit=0)
+    with pytest.raises(ValueError, match="limit must be >= 1"):
+        search_multi(ingested_db, fake_text_embedder(), fake_vision_embedder(), "red", limit=0)
+
+
+def test_search_multi_skips_zero_weight_encoder(ingested_db: store.StoreTables) -> None:
+    class _ExplodingEncoder:
+        def encode_query(self, _q: str) -> object:
+            raise AssertionError("text encoder should not be called")
+
+        def encode_text(self, _q: str) -> object:
+            raise AssertionError("vision encoder should not be called")
+
+    text_only = search_multi(
+        ingested_db,
+        fake_text_embedder(),
+        _ExplodingEncoder(),  # type: ignore[arg-type]
+        "anything",
+        limit=5,
+        visual_weight=0.0,
+    )
+    assert text_only
+    assert all("visual" not in h.components for h in text_only)
+
+    visual_only = search_multi(
+        ingested_db,
+        _ExplodingEncoder(),  # type: ignore[arg-type]
+        fake_vision_embedder(),
+        "anything",
+        limit=5,
+        visual_weight=1.0,
+    )
+    assert visual_only
+    assert all("text" not in h.components for h in visual_only)

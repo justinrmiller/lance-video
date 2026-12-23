@@ -58,3 +58,12 @@ def test_walk_skips_directories(tmp_path: Path) -> None:
     real = _touch(tmp_path / "real.mp4")
     found = walk(tmp_path)
     assert found == [real]
+
+
+def test_walk_case_insensitive_include_and_exclude(tmp_path: Path) -> None:
+    mov = _touch(tmp_path / "CLIP.MOV")
+    mp4 = _touch(tmp_path / "VIDEO.MP4")
+    mkv = _touch(tmp_path / "clip.Mkv")
+    _touch(tmp_path / "DROP_ME.MP4")
+    found = walk(tmp_path, exclude=("*drop_me*",))
+    assert found == sorted([mov, mp4, mkv])

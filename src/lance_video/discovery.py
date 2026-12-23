@@ -8,7 +8,8 @@ from lance_video.config import DEFAULT_INCLUDE
 
 
 def _any_match(name: str, patterns: Iterable[str]) -> bool:
-    return any(fnmatch.fnmatch(name, p) for p in patterns)
+    lower = name.lower()
+    return any(fnmatch.fnmatchcase(lower, p.lower()) for p in patterns)
 
 
 def walk(
@@ -20,9 +21,10 @@ def walk(
     """Walk `root` recursively and return matching video files.
 
     A file is returned iff its name matches at least one `include` glob and
-    matches none of the `exclude` globs. Matching is done with `fnmatch` on
-    the file's basename, so callers pass patterns like `"*.mp4"`. Results are
-    sorted for determinism.
+    matches none of the `exclude` globs. Matching is case-insensitive with
+    `fnmatchcase` on the file's basename, so callers pass patterns like
+    `"*.mp4"` and files like `CLIP.MP4` still match. Results are sorted for
+    determinism.
 
     Non-existent `root` returns an empty list (the CLI prefers to log this
     rather than blow up).
