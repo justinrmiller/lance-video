@@ -24,7 +24,8 @@ def test_finds_cuts_between_solid_colors(fixture_video: Path) -> None:
 
 def test_motion_is_not_a_cut(tmp_path: Path) -> None:
     graph = (
-        "testsrc2=s=320x180:r=24:d=5[a];mandelbrot=s=320x180:r=24,trim=duration=5,setsar=1[b];"
+        "testsrc2=s=320x180:r=24:d=5[a];"
+        "smptehdbars=s=320x180:r=24:d=5,rotate=0.5*t,setsar=1[b];"
         "[a][b]concat"
     )
     found = detect_shot_changes(_render(tmp_path / "motion.mp4", graph))

@@ -93,7 +93,10 @@ def _pick_changes(times: np.ndarray, scores: np.ndarray) -> list[ShotChange]:
         score = float(scores[i])
         if score < _MIN_SCORE:
             continue
-        neighbors = np.concatenate([scores[max(0, i - reach) : i], scores[i + 1 : i + reach + 1]])
+        # Near either end, look further the other way: with fewer neighbors, steady
+        # motion looks like a cut.
+        start = max(0, min(i - reach, len(scores) - 2 * reach - 1))
+        neighbors = np.delete(scores[start : start + 2 * reach + 1], i - start)
         # Ignore the largest tenth so a nearby cut doesn't hide this one.
         calm = np.sort(neighbors)[: max(1, int(len(neighbors) * 0.9))]
         if score < _MIN_RATIO * float(calm.mean()):
