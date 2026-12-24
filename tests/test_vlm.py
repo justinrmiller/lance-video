@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
@@ -27,7 +27,9 @@ Serve = Callable[..., tuple[LocalVLM, list[dict[str, Any]]]]
 def serve() -> Iterator[Serve]:
     servers: list[HTTPServer] = []
 
-    def _start(*replies: tuple[int, dict[str, Any]]) -> tuple[LocalVLM, list[dict[str, Any]]]:
+    def _start(
+        *replies: tuple[int, dict[str, Any]], models: Sequence[dict[str, str]] = ()
+    ) -> tuple[LocalVLM, list[dict[str, Any]]]:
         queue, requests = list(replies), []
 
         class _Handler(BaseHTTPRequestHandler):
@@ -35,7 +37,7 @@ def serve() -> Iterator[Serve]:
                 requests.append({"path": self.path})
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b'{"status": "ok"}')
+                self.wfile.write(json.dumps({"status": "ok", "data": list(models)}).encode())
 
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -100,6 +102,15 @@ def test_check_asks_for_server_health(serve: Serve) -> None:
     vlm, requests = serve()
     vlm.check()
     assert {r["path"] for r in requests} == {"/health"}
+
+
+def test_served_model_is_the_servers_own_name(serve: Serve) -> None:
+    vlm, _ = serve(models=[{"id": "/models/Qwen4-Q4-00001-of-00002.gguf"}])
+    assert vlm.served_model() == "Qwen4-Q4"
+    several, _ = serve(models=[{"id": "org/one"}, {"id": "org/two"}])
+    assert several.served_model() == "default"
+    assert LocalVLM(model="org/two").served_model() == "org/two"
+    assert LocalVLM("http://127.0.0.1:9").served_model() == "default"
 
 
 def test_no_server_running() -> None:

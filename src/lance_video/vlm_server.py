@@ -60,7 +60,12 @@ def find_model() -> Path | None:
 def model_name() -> str | None:
     """The name of the model that would be served, or None if there is none here."""
     model = find_model()
-    return re.sub(r"-\d{5}-of-\d{5}$", "", model.stem) if model else None
+    return short_name(model.name) if model else None
+
+
+def short_name(model: str) -> str:
+    """A model's name without its folders, `.gguf` and part number."""
+    return re.sub(r"(-\d{5}-of-\d{5})?\.gguf$", "", model.rsplit("/", 1)[-1])
 
 
 def find_projector(model: Path) -> Path | None:

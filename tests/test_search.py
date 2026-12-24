@@ -491,14 +491,20 @@ def test_ensure_indexes_branches_with_fake_table() -> None:
         existing=["text_embedding_idx", "visual_embedding_idx"],
         fail_fts=True,
     )
-    st = ensure_indexes(SimpleNamespace(segments=fake_existing, frames=_FakeSegments(0)))  # type: ignore[arg-type]
+    st = ensure_indexes(
+        SimpleNamespace(
+            segments=fake_existing, frames=_FakeSegments(0), scene_cards=_FakeSegments(0)
+        )
+    )  # type: ignore[arg-type]
     assert st.fts_text.startswith("skipped: fts fail")
     assert st.vec_text == "exists"
     assert st.vec_visual == "exists"
 
     # 256 <= n < 100_000 builds IvfFlat.
     fake_flat = _FakeSegments(500)
-    st_flat = ensure_indexes(SimpleNamespace(segments=fake_flat, frames=_FakeSegments(0)))  # type: ignore[arg-type]
+    st_flat = ensure_indexes(
+        SimpleNamespace(segments=fake_flat, frames=_FakeSegments(0), scene_cards=_FakeSegments(0))
+    )  # type: ignore[arg-type]
     assert st_flat.fts_text == "ok"
     assert st_flat.vec_text == "ok"
     assert st_flat.vec_visual == "ok"
@@ -507,7 +513,9 @@ def test_ensure_indexes_branches_with_fake_table() -> None:
 
     # n >= 100_000 builds IvfPq.
     fake_pq = _FakeSegments(100_000)
-    st_pq = ensure_indexes(SimpleNamespace(segments=fake_pq, frames=_FakeSegments(0)))  # type: ignore[arg-type]
+    st_pq = ensure_indexes(
+        SimpleNamespace(segments=fake_pq, frames=_FakeSegments(0), scene_cards=_FakeSegments(0))
+    )  # type: ignore[arg-type]
     assert st_pq.vec_text == "ok"
     assert st_pq.vec_visual == "ok"
     pq_cfgs = [cfg for col, cfg, _ in fake_pq.configs if col != "text"]
@@ -515,7 +523,9 @@ def test_ensure_indexes_branches_with_fake_table() -> None:
 
     # Residual vector index error reports skipped.
     fake_fail = _FakeSegments(500, fail_vec=True)
-    st_fail = ensure_indexes(SimpleNamespace(segments=fake_fail, frames=_FakeSegments(0)))  # type: ignore[arg-type]
+    st_fail = ensure_indexes(
+        SimpleNamespace(segments=fake_fail, frames=_FakeSegments(0), scene_cards=_FakeSegments(0))
+    )  # type: ignore[arg-type]
     assert st_fail.vec_text.startswith("skipped: vec fail")
     assert st_fail.vec_visual.startswith("skipped: vec fail")
 
@@ -577,6 +587,99 @@ def test_search_multi_skips_zero_weight_encoder(ingested_db: store.StoreTables) 
     )
     assert visual_only
     assert all("text" not in h.components for h in visual_only)
+
+
+def _add_card(tables: store.StoreTables, idx: int, text: str, **fields: str) -> str:
+    """Give segment `idx` of the ingested video a scene card with this text."""
+    [video] = store.list_video_names(tables)
+    segment_id = store.segment_id_for(video.video_id, idx)
+    labels = {"kind": "action", "place": "unclear", "setting": "indoors"}
+    labels |= {"time_of_day": "day", "mood": "calm", **fields}
+    [vec] = fake_text_embedder().encode_documents([text])
+    card = store.SceneCard(
+        segment_id=segment_id,
+        video_id=video.video_id,
+        idx=idx,
+        description=text,
+        **labels,
+        people=[],
+        actions=[],
+        objects=[],
+        topics=[],
+        screen_text=[],
+        text=text,
+        text_embedding=vec.tolist(),
+        model="fake",
+        prompt_version=1,
+    )
+    store.upsert_scene_card(tables, card)
+    return segment_id
+
+
+def test_text_search_finds_words_only_on_a_card(ingested_db: store.StoreTables) -> None:
+    sid = _add_card(ingested_db, 3, "a severed head hangs on the door")
+    status = ensure_indexes(ingested_db)
+    assert status.fts_cards == "ok" and status.vec_cards.startswith("skipped (need")
+    hits = search_text(ingested_db, fake_text_embedder(), "severed head")
+    [found] = [h for h in hits if "fts" in h.components]
+    assert found.segment_id == sid
+    # The hit is the segment itself: its times and speech, plus what the card says is seen.
+    assert (found.start_s, found.text) == (6.0, "yellow.")
+    assert found.description == "a severed head hangs on the door"
+    assert len({h.segment_id for h in hits}) == len(hits) == 5
+
+
+def test_a_card_does_not_count_twice(ingested_db: store.StoreTables) -> None:
+    """A segment matching in both its speech and its card scores as if in one."""
+    _add_card(ingested_db, 1, "green.")
+    ensure_indexes(ingested_db)
+    hits = search_text(ingested_db, fake_text_embedder(), "green")
+    [green] = [h for h in hits if "fts" in h.components]
+    assert green.idx == 1
+    assert green.components["fts"] == pytest.approx(0.5 / 61)
+
+
+def test_closer_of_speech_and_card_ranks_a_segment(ingested_db: store.StoreTables) -> None:
+    embedder = fake_text_embedder()
+    qvec = embedder.encode_passages(["a red car"])[0]
+    sid = _add_card(ingested_db, 4, "a red car")
+    rows = search._meaning_search(ingested_db, qvec, 10, search._Scope())
+    assert rows[0]["segment_id"] == sid and len(rows) == 5
+    assert rows[0]["_distance"] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_card_search_survives_a_missing_word_index(ingested_db: store.StoreTables) -> None:
+    ensure_indexes(ingested_db)
+    _add_card(ingested_db, 0, "a severed head")
+    hits = search_text(ingested_db, fake_text_embedder(), "green")
+    assert any("fts" in h.components for h in hits)
+
+
+def test_card_filters_work_in_every_mode(ingested_db: store.StoreTables) -> None:
+    _add_card(ingested_db, 1, "one", mood="tense", place="Wine cellar")
+    _add_card(ingested_db, 2, "two", mood="tense", place="hallway")
+    _add_card(ingested_db, 3, "three", mood="calm", place="the host's cellar")
+    ensure_indexes(ingested_db)
+
+    def found(sql_filter: str | None = None, **asked: str) -> list[set[int]]:
+        card_filter = store.card_filter_sql(**asked)
+        both = {"sql_filter": sql_filter, "card_filter": card_filter}
+        text, vision = fake_text_embedder(), fake_vision_embedder()
+        return [
+            {h.idx for h in search_text(ingested_db, text, "green", **both)},
+            {h.idx for h in search_visual(ingested_db, vision, query="green", **both)},
+            {h.idx for h in search_multi(ingested_db, text, vision, "green", **both)},
+        ]
+
+    assert found(mood="tense") == [{1, 2}] * 3
+    assert found(place="cellar") == [{1, 3}] * 3
+    assert found(place="host's") == [{3}] * 3
+    assert found(mood="tense", place="cellar") == [{1}] * 3
+    assert found(mood="funny") == [set()] * 3
+    # `start_s` is not a column of the cards, and OR must not escape the card filter.
+    assert found("start_s >= 4 OR idx = 0", mood="tense") == [{2}] * 3
+    assert found("start_s >= 4") == [{2, 3, 4}] * 3
+    assert store.card_filter_sql() is None
 
 
 def test_visual_search_ranks_segments_by_best_frame(tmp_path: Path) -> None:

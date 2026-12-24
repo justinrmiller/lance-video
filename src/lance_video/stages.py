@@ -3,7 +3,6 @@ from __future__ import annotations
 import bisect
 import logging
 import math
-import textwrap
 import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -353,16 +352,10 @@ class FrameStage:
         return StageResult(ok=True, note=f"{n_frames} keyframes")
 
 
-# The text model ignores everything past 512 tokens, so longer text is embedded in
-# pieces of this size and averaged.
-_PASSAGE_CHARS = 1000
-
-
-def _passages(segment: WorkingSegment) -> list[str]:
-    text = segment.text
-    if segment.topic is not None:
-        text = f"{segment.topic.title}. {segment.topic.summary} {text}".strip()
-    return textwrap.wrap(text, _PASSAGE_CHARS) if len(text) > _PASSAGE_CHARS else [text]
+def _embedded_text(segment: WorkingSegment) -> str:
+    if segment.topic is None:
+        return segment.text
+    return f"{segment.topic.title}. {segment.topic.summary} {segment.text}".strip()
 
 
 class EmbedTextStage:
@@ -372,18 +365,9 @@ class EmbedTextStage:
         return bool(ctx.segments) and not ctx.skipped
 
     def run(self, ctx: PipelineContext) -> StageResult:
-        passages = [_passages(s) for s in ctx.segments]
-        flat = [p for group in passages for p in group]
-        vecs = ctx.text_embedder.encode_passages(flat)
-        if vecs.shape[0] != len(flat):
-            raise RuntimeError(
-                f"text embedder returned {vecs.shape[0]} vectors for {len(flat)} passages"
-            )
-        first = 0
-        for s, group in zip(ctx.segments, passages, strict=True):
-            mean = np.mean(vecs[first : first + len(group)], axis=0)
-            s.text_embedding = np.asarray(mean / (np.linalg.norm(mean) or 1.0), dtype=np.float32)
-            first += len(group)
+        vecs = ctx.text_embedder.encode_documents([_embedded_text(s) for s in ctx.segments])
+        for s, vec in zip(ctx.segments, vecs, strict=True):
+            s.text_embedding = vec
         return StageResult(ok=True, note=f"{len(ctx.segments)} text vectors")
 
 

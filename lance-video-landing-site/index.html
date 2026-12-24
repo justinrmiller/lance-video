@@ -102,6 +102,7 @@
             <li class="accent">speech</li>
             <li class="accent">visuals</li>
             <li class="accent">images</li>
+            <li class="accent">scene cards</li>
             <li>SQL filters</li>
           </ul>
         </div>
@@ -150,6 +151,30 @@
               <div class="code-wrap">
                 <pre class="cli-block"><code class="cli">lance-video search "columnar storage" --mode multi --visual-weight 0.4</code></pre>
                 <button type="button" class="copy-btn js-only" data-copy="lance-video search &quot;columnar storage&quot; --mode multi --visual-weight 0.4">Copy</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="tour-row" id="scene-cards">
+            <figure class="tour-shot shot">
+              <picture>
+                <source data-shot-source data-dark="assets/scene-cards-dark.webp" data-light="assets/scene-cards-light.webp" srcset="assets/scene-cards-dark.webp" media="(prefers-color-scheme: dark)">
+                <img data-shot data-dark="assets/scene-cards-dark.webp" data-light="assets/scene-cards-light.webp" src="assets/scene-cards-light.webp" width="1280" height="1240" loading="lazy"
+                     alt="The Search tab with scene card filters open and Mood set to Frightening. Under a clip from House on Haunted Hill, which shows a skeleton rising out of a pool, its scene card describes a woman finding a skeleton in a cellar and lists the place, people, actions and objects.">
+              </picture>
+            </figure>
+            <div class="tour-copy">
+              <h3>Scene cards</h3>
+              <ul class="ticks">
+                <li>Have the local model look at each part and write down what it shows: the place, the people, what they do, the mood, and any text on screen.</li>
+                <li>Find moments nobody talks about. Once a part has a card, <code>text</code> and <code>multi</code> searches match what it describes as well as what was said.</li>
+                <li>Narrow any search by kind of scene, mood, setting, time of day or place.</li>
+                <li>Make them when you like, for one video or all of them, from the Database tab or the terminal. Stop at any time and carry on later.</li>
+                <li>Shown here: the skeleton in <cite>House on Haunted Hill</cite> (1959), found by describing it. The word isn&rsquo;t in the transcript at all.</li>
+              </ul>
+              <div class="code-wrap">
+                <pre class="cli-block"><code class="cli">lance-video analyze --db-path ./lance-video.db</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video analyze --db-path ./lance-video.db">Copy</button>
               </div>
             </div>
           </article>
@@ -213,7 +238,7 @@
               <h3>Database</h3>
               <ul class="ticks">
                 <li>Check what is in the store, which models are in use, and which search indexes are built. <strong>Schema</strong> explains every table and column.</li>
-                <li>Click any video to read its parts in order, like chapters, and browse its frames. Click one to play the clip.</li>
+                <li>Click any video to read its parts in order, like chapters, and browse its frames. Click one to play the clip and read its scene card.</li>
                 <li>Rebuild search indexes in one click with <strong>Rebuild indexes</strong>.</li>
                 <li>Remove a video and all of its clips from the database under <strong>Danger zone</strong>.</li>
               </ul>
@@ -245,7 +270,7 @@
   --limit 5</code></pre>
                 <button type="button" class="copy-btn js-only" data-copy="lance-video search &quot;expert systems&quot; --mode text --limit 5">Copy</button>
               </div>
-              <p>Matches both meaning and exact words in the transcript, so phrasing differences still find the clip while exact names and terms rank at the top.</p>
+              <p>Matches both meaning and exact words in the transcript, so phrasing differences still find the clip while exact names and terms rank at the top. Matches scene cards too, where you have made them.</p>
             </div>
           </article>
 
@@ -277,7 +302,7 @@
         </div>
 
         <p class="small center search-foot">
-          Add <code>--filter</code> to any search to narrow hits by timestamp, clip index, or video.
+          Add <code>--filter</code> to any search to narrow hits by timestamp, clip index, or video, or use scene cards with <code>--kind</code>, <code>--mood</code>, <code>--place</code>, <code>--setting</code> and <code>--time-of-day</code>.
         </p>
       </div>
     </section>
@@ -416,6 +441,19 @@
               </article>
 
               <article class="card">
+                <div class="card-head">scene_cards</div>
+                <div class="card-body">
+                  <p class="small">One row per part you have analyzed.</p>
+                  <ul class="schema-cols">
+                    <li><span>Description</span><span>what it shows</span></li>
+                    <li><span>Details</span><span>people, actions, objects</span></li>
+                    <li><span>Labels</span><span>kind, mood, place, time</span></li>
+                    <li><span>Search vector</span><span>what the card says</span></li>
+                  </ul>
+                </div>
+              </article>
+
+              <article class="card">
                 <div class="card-head">_metadata</div>
                 <div class="card-body">
                   <p class="small">Settings of the store itself.</p>
@@ -507,7 +545,7 @@
       <div class="wrap">
         <header class="section-head">
           <h2 id="quickstart-title">Get started</h2>
-          <p>Needs Python <strong>3.14</strong> or newer, <code>ffmpeg</code> and <code>ffprobe</code> on your <code>PATH</code>, and <a href="https://docs.astral.sh/uv/">uv</a>. Splitting by meaning and mind maps also need <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> and a Qwen 4 model.</p>
+          <p>Needs Python <strong>3.14</strong> or newer, <code>ffmpeg</code> and <code>ffprobe</code> on your <code>PATH</code>, and <a href="https://docs.astral.sh/uv/">uv</a>. Splitting by meaning, mind maps and scene cards also need <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> and a Qwen 4 model.</p>
         </header>
 
         <div class="quickstart-grid">
@@ -562,7 +600,7 @@ uv run hf download unsloth/Qwen4-35B-A3B-GGUF \
   --db-path ./lance-video.db</code></pre>
                 <button type="button" class="copy-btn js-only" data-copy="uv run lance-video ui --db-path ./lance-video.db">Copy</button>
               </div>
-              <p class="small">You can also run <code>search</code>, <code>mindmap</code>, <code>info</code>, and <code>reindex</code> directly from the CLI.</p>
+              <p class="small">Run <code>uv run lance-video analyze</code> to add scene cards. You can also run <code>search</code>, <code>mindmap</code>, <code>info</code>, and <code>reindex</code> directly from the CLI.</p>
             </div>
           </article>
         </div>
@@ -580,7 +618,9 @@ uv run hf download unsloth/Qwen4-35B-A3B-GGUF \
         <ul class="limits">
           <li>Videos are indexed one at a time, so a large folder takes a while on CPU.</li>
           <li>Splitting by meaning takes time and memory: a 75-minute film took about half an hour on an Apple Silicon Mac with 48&nbsp;GB.</li>
-          <li>The model decides where to cut and what to call each part, so it can get some wrong.</li>
+          <li>Scene cards are a separate step you start yourself. The same film took about 13 minutes, at 10 to 25 seconds per part.</li>
+          <li>Search favors parts that have a scene card, so analyze every video, not just some of them.</li>
+          <li>The model decides where to cut, what to call each part and what its scene card says, so it can get some wrong.</li>
           <li>The first ingest downloads roughly 5&ndash;6&nbsp;GB of speech and search models to your local cache.</li>
           <li>Moving or renaming an indexed video leaves its old entries behind until you delete them in the Database tab.</li>
           <li>Every search encodes your query on the fly, which feels quick for personal use but isn&rsquo;t built for high-traffic servers.</li>

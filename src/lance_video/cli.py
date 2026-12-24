@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import cast
+from typing import Any, cast, get_args
 
 import typer
 
-from lance_video import discovery, mindmap, pipeline, search, store
+from lance_video import discovery, mindmap, pipeline, scene_cards, search, store
 from lance_video.config import (
     DEFAULT_INCLUDE,
     MAX_FRAMES_PER_SEGMENT,
@@ -39,6 +39,10 @@ def _split_csv(value: str | None) -> tuple[str, ...]:
     if not value:
         return ()
     return tuple(part.strip() for part in value.split(",") if part.strip())
+
+
+def _one_of(choices: Any) -> str:
+    return " | ".join(get_args(choices))
 
 
 def _resolve_db_path(db_path: str, *, must_exist: bool = False) -> Path | str:
@@ -257,6 +261,70 @@ def mindmap_cmd(
         raise typer.Exit(code=2)
 
 
+@app.command("analyze")
+def analyze_cmd(
+    name: str = typer.Argument("", help="Part of a video's path; empty for every video."),
+    rebuild: bool = typer.Option(False, "--rebuild", help="Replace the cards already made."),
+    vlm_url: str = typer.Option(DEFAULT_VLM_URL, "--vlm-url"),
+    vlm_model: str = typer.Option(DEFAULT_VLM_MODEL, "--vlm-model"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
+    device: str = typer.Option("auto", "--device"),
+) -> None:
+    """Describe what each segment shows, with the local model.
+
+    Makes a scene card per segment: a description, the kind of scene, place, mood,
+    people, objects, topics and on-screen text. Stop it any time; running it again
+    continues with the segments that have no card yet.
+    """
+    try:
+        resolve_device(device)
+        vlm = LocalVLM(vlm_url, vlm_model)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    target = _resolve_db_path(db_path, must_exist=True)
+    tables = store.ensure_tables(store.connect(target))
+    videos = [v for v in store.list_video_names(tables) if name.lower() in v.name.lower()]
+    if not videos:
+        typer.echo("no matching videos", err=True)
+        raise typer.Exit(code=2)
+    failed = 0
+    embedder = None
+    for video in videos:
+        typer.echo(f"\n{video.name}")
+        work = scene_cards.find_work(tables, video.video_id, rebuild=rebuild)
+        if not work.segments:
+            typer.echo("  every segment already has a card")
+            search.ensure_indexes(tables)
+            continue
+        made = 0
+        try:
+            if embedder is None:
+                vlm.check()
+                # The store's own text model, so cards can be compared with its segments.
+                text_model, _ = store.get_embedding_models(tables)
+                embedder = get_text_embedder(text_model or DEFAULT_TEXT_MODEL, device)
+            started = time.monotonic()
+            results = scene_cards.make_cards(tables, vlm, embedder, work)
+            for n, result in enumerate(results, start=1):
+                seconds = time.monotonic() - started
+                typer.echo(f"  [{n}/{len(work.segments)}] ({seconds:.0f}s) {result}")
+                made += result.card is not None
+                failed += result.card is None
+                started = time.monotonic()
+        except (VLMError, ValueError) as exc:
+            typer.echo(f"  {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            if made:
+                scene_cards.index_cards(tables)
+        typer.echo(f"  {made} card{'' if made == 1 else 's'} made")
+    if failed:
+        segments = "segment" if failed == 1 else "segments"
+        typer.echo(f"\n{failed} {segments} failed; run analyze again to retry", err=True)
+        raise typer.Exit(code=1)
+
+
 @app.command("search")
 def search_cmd(
     query: str = typer.Argument("", help="Text query (omit if using --image)."),
@@ -265,12 +333,35 @@ def search_cmd(
     mode: str = typer.Option("text", "--mode", help="text | visual | multi"),
     visual_weight: float = typer.Option(0.4, "--visual-weight", min=0.0, max=1.0),
     sql_filter: str | None = typer.Option(None, "--filter", help="SQL WHERE expression"),
+    kind: str | None = typer.Option(None, "--kind", help=_one_of(scene_cards.Kind)),
+    mood: str | None = typer.Option(None, "--mood", help=_one_of(scene_cards.Mood)),
+    setting: str | None = typer.Option(None, "--setting", help=_one_of(scene_cards.Setting)),
+    time_of_day: str | None = typer.Option(
+        None, "--time-of-day", help=_one_of(scene_cards.TimeOfDay)
+    ),
+    place: str | None = typer.Option(None, "--place", help="Part of the place, such as cellar."),
     db_path: str = typer.Option("./lance-video.db", "--db-path"),
     device: str = typer.Option("auto", "--device"),
     text_embed_model: str | None = typer.Option(None, "--text-embed-model"),
     vision_embed_model: str | None = typer.Option(None, "--vision-embed-model"),
 ) -> None:
-    """Search the LanceDB store in text / visual / multi mode."""
+    """Search the LanceDB store in text / visual / multi mode.
+
+    --kind, --mood, --setting, --time-of-day and --place use the scene cards that
+    `analyze` makes, so they leave out segments without one.
+    """
+    for flag, value, choices in (
+        ("--kind", kind, scene_cards.Kind),
+        ("--mood", mood, scene_cards.Mood),
+        ("--setting", setting, scene_cards.Setting),
+        ("--time-of-day", time_of_day, scene_cards.TimeOfDay),
+    ):
+        if value is not None and value not in get_args(choices):
+            typer.echo(f"unknown {flag} {value!r}; expected {_one_of(choices)}", err=True)
+            raise typer.Exit(code=2)
+    card_filter = store.card_filter_sql(
+        kind=kind, setting=setting, time_of_day=time_of_day, mood=mood, place=place
+    )
     if mode not in {"text", "visual", "multi"}:
         typer.echo(f"unknown --mode {mode!r}; expected text | visual | multi", err=True)
         raise typer.Exit(code=2)
@@ -313,7 +404,14 @@ def search_cmd(
     try:
         if mode == "text":
             text_embedder = get_text_embedder(text_model, device=device)
-            hits = search.search_text(tables, text_embedder, q, limit=limit, sql_filter=sql_filter)
+            hits = search.search_text(
+                tables,
+                text_embedder,
+                q,
+                limit=limit,
+                sql_filter=sql_filter,
+                card_filter=card_filter,
+            )
         elif mode == "visual":
             vision_embedder = get_vision_embedder(vision_model, device=device)
             hits = search.search_visual(
@@ -323,6 +421,7 @@ def search_cmd(
                 image=image,
                 limit=limit,
                 sql_filter=sql_filter,
+                card_filter=card_filter,
             )
         else:  # multi
             text_embedder = get_text_embedder(text_model, device=device)
@@ -335,6 +434,7 @@ def search_cmd(
                 limit=limit,
                 visual_weight=visual_weight,
                 sql_filter=sql_filter,
+                card_filter=card_filter,
             )
     except (ValueError, RuntimeError) as exc:
         typer.echo(f"search failed: {exc}", err=True)
@@ -342,6 +442,8 @@ def search_cmd(
 
     if not hits:
         typer.echo("no results")
+        if card_filter and tables.scene_cards.count_rows() == 0:
+            typer.echo("there are no scene cards to filter on; run lance-video analyze first")
         return
 
     for rank, hit in enumerate(hits, start=1):
@@ -356,6 +458,8 @@ def search_cmd(
             typer.echo(f"   frame: {search.format_timestamp(hit.frame_t_s)}")
         if snippet:
             typer.echo(f'   "{snippet}"')
+        if hit.description:
+            typer.echo(f"   seen: {hit.description}")
         typer.echo(f"   open: {hit.deep_link()}")
 
 
@@ -373,6 +477,7 @@ def info_cmd(
     typer.echo(f"videos:   {info.videos}")
     typer.echo(f"segments: {info.segments}")
     typer.echo(f"frames:   {info.frames}")
+    typer.echo(f"cards:    {info.scene_cards}")
     typer.echo("embedding models:")
     typer.echo(f"  text:   {info.text_embed_model or '(not set)'}")
     typer.echo(f"  vision: {info.vision_embed_model or '(not set)'}")
@@ -388,7 +493,7 @@ def info_cmd(
 def reindex_cmd(
     db_path: str = typer.Option("./lance-video.db", "--db-path"),
 ) -> None:
-    """Drop and rebuild the FTS + vector indexes on the `segments` table."""
+    """Drop and rebuild the word and vector indexes that search uses."""
     target_db = _resolve_db_path(db_path, must_exist=True)
     db = store.connect(target_db)
     tables = store.ensure_tables(db)
@@ -397,6 +502,8 @@ def reindex_cmd(
     typer.echo(f"vec_text_embedding: {status.vec_text}")
     typer.echo(f"vec_visual_embed:   {status.vec_visual}")
     typer.echo(f"vec_frames:         {status.vec_frames}")
+    typer.echo(f"fts_cards:          {status.fts_cards}")
+    typer.echo(f"vec_cards:          {status.vec_cards}")
 
 
 @app.command("ui")

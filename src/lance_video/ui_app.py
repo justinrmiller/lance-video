@@ -20,6 +20,7 @@ type annotations like `gr.SelectData` stay resolvable (the CLI lazy-imports
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
 import threading
 import time
@@ -27,12 +28,12 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import gradio as gr
 from PIL import Image
 
-from lance_video import discovery, mindmap, pipeline, schema, store, vlm_server
+from lance_video import discovery, mindmap, pipeline, scene_cards, schema, store, vlm_server
 from lance_video import search as search_mod
 from lance_video.config import (
     DEFAULT_INCLUDE,
@@ -146,6 +147,28 @@ def segment_details(title: str, summary: str, when: str) -> str:
     return f"{heading}\n\n{summary}" if summary else heading
 
 
+def _plain(text: str) -> str:
+    """Escape what Markdown would treat as formatting."""
+    return re.sub(r"([\\`*_\[\]<>#|~])", r"\\\1", text)
+
+
+def card_markdown(card: store.SceneCard | None) -> str:
+    """A scene card for the details next to a player; empty without a card."""
+    if card is None:
+        return ""
+    labels = [card.kind, card.place, card.setting, card.time_of_day, card.mood]
+    lines = [
+        ("Scene", " · ".join(x for x in labels if x != "unclear")),
+        ("People", "; ".join(card.people)),
+        ("Actions", ", ".join(card.actions)),
+        ("Objects", ", ".join(card.objects)),
+        ("Topics", ", ".join(card.topics)),
+        ("On screen", " / ".join(card.screen_text)),
+    ]
+    listed = "\n".join(f"- **{name}:** {_plain(value)}" for name, value in lines if value)
+    return f"**What is seen**\n\n{_plain(card.description)}\n\n{listed}"
+
+
 def _result_row(rank: int, hit: search_mod.SearchHit) -> list[Any]:
     """One results-table row: rank, score, title, time range, text snippet, video name."""
     video = mindmap.display_name(hit.relative_path or hit.video_id)
@@ -166,6 +189,7 @@ def run_search(
     limit: int,
     sql_filter: str,
     visual_weight: float,
+    card_filter: str | None = None,
 ) -> tuple[list[list[Any]], list[search_mod.SearchHit]]:
     """Execute a search, return `(table_rows, raw_hits)`.
 
@@ -186,7 +210,12 @@ def run_search(
         if not query_text:
             raise ValueError("text mode requires a query string")
         hits = search_mod.search_text(
-            ctx.tables, ctx.text_embedder, query_text, limit=n, sql_filter=sql
+            ctx.tables,
+            ctx.text_embedder,
+            query_text,
+            limit=n,
+            sql_filter=sql,
+            card_filter=card_filter,
         )
     elif mode_clean == "visual":
         if image is not None:
@@ -196,6 +225,7 @@ def run_search(
                 image=image,
                 limit=n,
                 sql_filter=sql,
+                card_filter=card_filter,
             )
         elif query_text:
             hits = search_mod.search_visual(
@@ -204,6 +234,7 @@ def run_search(
                 query=query_text,
                 limit=n,
                 sql_filter=sql,
+                card_filter=card_filter,
             )
         else:
             raise ValueError("visual mode requires a query string or an image")
@@ -218,6 +249,7 @@ def run_search(
             limit=n,
             visual_weight=float(visual_weight),
             sql_filter=sql,
+            card_filter=card_filter,
         )
 
     rows: list[list[Any]] = []
@@ -279,6 +311,7 @@ VIDEOS_COLUMNS = [
     "video_id",
     "relative_path",
     "segments",
+    "cards",
     "segmented_by",
     "duration_s",
     "fps",
@@ -302,6 +335,7 @@ class VideoSummary:
     size_mb: float
     segmented_by: str
     segments: int
+    cards: int
 
 
 @dataclass(frozen=True)
@@ -380,6 +414,7 @@ def list_videos(tables: store.StoreTables) -> list[VideoSummary]:
                 size_mb=round(size_bytes / (1024 * 1024), 2),
                 segmented_by=_segmented_by(float(r.get("segment_seconds") or 0.0)),
                 segments=n_segs,
+                cards=store.count_cards_for_video(tables, str(r["video_id"])),
             )
         )
     out.sort(key=lambda v: (v.relative_path, v.video_id))
@@ -477,9 +512,10 @@ def db_stats_markdown(tables: store.StoreTables, db_path: Path | str | None = No
         f"- segments: **{info.segments}**\n"
         f"- frames: **{info.frames}**\n"
         f"- mind maps: **{info.mind_maps}**\n"
+        f"- scene cards: **{info.scene_cards}**\n"
         f"- text embed model: `{info.text_embed_model or '(not set)'}`\n"
         f"- vision embed model: `{info.vision_embed_model or '(not set)'}`\n"
-        f"- local model for `semantic` cuts and mind maps: {_local_model()}\n\n"
+        f"- local model for `semantic` cuts, scene cards and mind maps: {_local_model()}\n\n"
         f"**segment indexes**\n{indices}"
     )
 
@@ -493,6 +529,7 @@ def schema_markdown(tables: store.StoreTables) -> str:
         tables.frames,
         tables.timelines,
         tables.mind_maps,
+        tables.scene_cards,
         tables.metadata,
     ):
         notes = schema.COLUMN_NOTES[table.name]
@@ -562,7 +599,8 @@ def guide_markdown() -> str:
         "- **Query**: Type a spoken phrase (for `text` or `multi`) or describe a visual scene "
         "(for `visual` or `multi`).\n"
         "- **Mode**:\n"
-        "  - `text` — searches transcripts using both meaning (e5 embeddings) and exact words "
+        "  - `text` — searches transcripts, and scene cards where there are any, "
+        "using both meaning (e5 embeddings) and exact words "
         "(BM25 full-text search), combined with reciprocal-rank fusion (RRF). Falls back to "
         "embeddings alone if no FTS index exists yet.\n"
         "  - `visual` — ranks clips by their best-matching sampled frame using SigLIP 2 "
@@ -577,6 +615,8 @@ def guide_markdown() -> str:
         "present, it takes precedence over the text box in `visual` mode.\n"
         "- **SQL filter**: Optional LanceDB `WHERE` clause applied before ranking, such as "
         "`start_s >= 60` or `idx >= 3`.\n"
+        "- **Scene card filters**: Keep only segments whose scene card has this kind, mood, "
+        "setting, time of day or place. Segments without a card are left out.\n"
         "- **Results & playback**: Matching clips appear in the table below the video player. "
         "Click any row to play that segment's stored clip, with its title and summary underneath "
         "if it was cut by `semantic`.\n\n"
@@ -600,7 +640,11 @@ def guide_markdown() -> str:
         "- **Rebuild indexes**: Drops and rebuilds the full-text index on `text`, plus IVF "
         "vector indexes on both embedding columns once the store has at least 256 segments.\n"
         "- **Videos table**: Click any video row to load its segments and keyframes below. "
-        "`segmented_by` shows how it was cut.\n"
+        "`segmented_by` shows how it was cut, and `cards` how many segments have a scene card.\n"
+        "- **Scene cards**: **Analyze** has the local model describe what each segment shows, for "
+        "the selected video or all of them. `text` and `multi` searches then look at the cards, "
+        "and the card appears under the player. Cancel stops after the current segment, and "
+        "analyzing again continues from there.\n"
         "- **Segments & Keyframes**: The segments are listed in order with their titles and "
         "summaries, like chapters. Click a segment row or a frame to play that segment's "
         "stored clip next to its full keyframe.\n"
@@ -640,7 +684,9 @@ def rebuild_indexes_action(tables: store.StoreTables) -> str:
         f"  - fts_text:           {status.fts_text}\n"
         f"  - vec_text_embedding: {status.vec_text}\n"
         f"  - vec_visual_embed:   {status.vec_visual}\n"
-        f"  - vec_frames:         {status.vec_frames}"
+        f"  - vec_frames:         {status.vec_frames}\n"
+        f"  - fts_cards:          {status.fts_cards}\n"
+        f"  - vec_cards:          {status.vec_cards}"
     )
 
 
@@ -660,7 +706,7 @@ class DiscoveredFile:
 
 @dataclass(frozen=True)
 class IngestProgress:
-    """A streaming ingest update: overall fraction done and the full log so far."""
+    """An update from an ingest or an analysis: fraction done and the full log so far."""
 
     fraction: float
     log: str
@@ -964,7 +1010,117 @@ def run_ingest_streaming(
     yield IngestProgress(final_frac, "\n".join(log))
 
 
+# -- scene cards --------------------------------------------------------------
+
+
+def run_analyze_streaming(
+    ctx: AppContext,
+    video_id: str = "",
+    *,
+    rebuild: bool = False,
+    vlm_url: str = DEFAULT_VLM_URL,
+    vlm_model: str = DEFAULT_VLM_MODEL,
+    cancel_event: threading.Event | None = None,
+) -> Iterator[IngestProgress]:
+    """Make scene cards for one video, or for every video without `video_id`.
+
+    Yields after each card. Cancelling takes effect once the segment in progress is
+    done; every finished card is kept, and the next run continues from there.
+    """
+
+    def _check_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise IngestCancelled
+
+    videos = [v for v in store.list_video_names(ctx.tables) if video_id in ("", v.video_id)]
+    if not videos:
+        yield IngestProgress(1.0, "no videos to analyze")
+        return
+    log: list[str] = []
+    made = failed = 0
+    fraction = 0.0
+    ended = "done"
+    ready = False
+    try:
+        vlm = LocalVLM(vlm_url, vlm_model)
+        for i, video in enumerate(videos):
+            fraction = i / len(videos)
+            log.append(f"[{i + 1}/{len(videos)}] {video.name}")
+            try:
+                _check_cancelled()
+                work = scene_cards.find_work(ctx.tables, video.video_id, rebuild=rebuild)
+                if not work.segments:
+                    log.append("  every segment already has a card")
+                    yield IngestProgress(fraction, "\n".join(log))
+                    continue
+                if not ready:
+                    log.append("  waiting for the local model...")
+                    yield IngestProgress(fraction, "\n".join(log))
+                    vlm.check(_check_cancelled)
+                    ready = True
+                    log.pop()
+                total = len(work.segments)
+                log.append(f"  {total} segments to describe")
+                yield IngestProgress(fraction, "\n".join(log))
+                results = scene_cards.make_cards(
+                    ctx.tables, vlm, ctx.text_embedder, work, check_cancelled=_check_cancelled
+                )
+                for n, result in enumerate(results, start=1):
+                    made += result.card is not None
+                    failed += result.card is None
+                    fraction = (i + n / total) / len(videos)
+                    log.append(f"  [{n}/{total}] {result}")
+                    yield IngestProgress(fraction, "\n".join(log))
+            except ValueError as exc:  # this video was deleted or ingested again meanwhile
+                log.append(f"  skipped: {exc}")
+        fraction = 1.0
+    except IngestCancelled:
+        ended = "cancelled"
+    except (VLMError, ValueError) as exc:
+        ended = "stopped"
+        log.append(f"  {exc}")
+    finally:
+        # Also when the browser goes away, which closes this generator.
+        if made:
+            scene_cards.index_cards(ctx.tables)
+    log.append(f"{ended}: {made} card{'' if made == 1 else 's'} made, {failed} failed")
+    if failed or ended == "cancelled":
+        log.append("Analyze again to continue with the segments that have no card.")
+    yield IngestProgress(fraction, "\n".join(log))
+
+
 # -- Gradio app ---------------------------------------------------------------
+
+
+class _CancellableRun:
+    """Lets a Cancel button stop a run between steps, and tell if there is one."""
+
+    def __init__(self) -> None:
+        self.cancelled = threading.Event()
+        self._lock = threading.Lock()
+        self._running = False
+
+    def __enter__(self) -> threading.Event:
+        with self._lock:
+            self._running = True
+            self.cancelled.clear()
+        return self.cancelled
+
+    def __exit__(self, *_: object) -> None:
+        with self._lock:
+            self._running = False
+
+    def cancel(self) -> bool:
+        """Ask the run to stop; False if nothing is running."""
+        with self._lock:
+            if self._running:
+                self.cancelled.set()
+            return self._running
+
+
+def _card_choice(label: str, choices: Any) -> gr.Dropdown:
+    options = [("Any", ""), *((c.capitalize(), c) for c in get_args(choices))]
+    return gr.Dropdown(options, value="", label=label, filterable=False)
 
 
 def build_app(ctx: AppContext) -> Any:
@@ -986,11 +1142,28 @@ def build_app(ctx: AppContext) -> Any:
         limit: int,
         sql_filter: str,
         visual_weight: float,
+        kind: str | None = None,
+        mood: str | None = None,
+        setting: str | None = None,
+        time_of_day: str | None = None,
+        place: str | None = None,
     ) -> tuple[list[list[Any]], list[search_mod.SearchHit]]:
+        card_filter = store.card_filter_sql(
+            kind=kind,
+            mood=mood,
+            setting=setting,
+            time_of_day=time_of_day,
+            place=(place or "").strip(),
+        )
         try:
-            return run_search(ctx, query, mode, image, limit, sql_filter, visual_weight)
+            rows, hits = run_search(
+                ctx, query, mode, image, limit, sql_filter, visual_weight, card_filter
+            )
         except (ValueError, RuntimeError) as exc:
             raise gr.Error(str(exc)) from exc
+        if card_filter and ctx.tables.scene_cards.count_rows() == 0:
+            gr.Warning("There are no scene cards to filter on. Make them in the Database tab.")
+        return rows, hits
 
     def _on_select(
         raw_hits: list[search_mod.SearchHit] | None,
@@ -1003,9 +1176,11 @@ def build_app(ctx: AppContext) -> Any:
         if not isinstance(idx, int) or not 0 <= idx < len(hits):
             return None, ""
         hit = hits[idx]
-        return play_clip(ctx, hits, idx), segment_details(
+        details = segment_details(
             hit.title, hit.summary, f"{hit.time_range()} · {hit.relative_path}"
         )
+        card = card_markdown(store.get_scene_card(ctx.tables, hit.segment_id))
+        return play_clip(ctx, hits, idx), f"{details}\n\n{card}".strip()
 
     # -- Database tab callbacks --
     def _on_video_select(
@@ -1038,7 +1213,9 @@ def build_app(ctx: AppContext) -> Any:
             "",
         )
 
-    def _show_segment(segment_id: str, frame_path: str | None = None) -> tuple[Any, Any, Any]:
+    def _show_segment(
+        segment_id: str, frame_path: str | None = None, *, with_card: bool = True
+    ) -> tuple[Any, Any, Any]:
         media = segment_media(ctx.tables, segment_id)
         video_id, _, number = segment_id.rpartition(":")
         n = int(number)
@@ -1050,6 +1227,9 @@ def build_app(ctx: AppContext) -> Any:
             ),
             "",
         )
+        if with_card:
+            card = card_markdown(store.get_scene_card(ctx.tables, segment_id))
+            details = f"{details}\n\n{card}".strip()
         return (
             gr.update(value=media.clip_path, label=f"{CLIP_LABEL} · segment #{n}"),
             gr.update(
@@ -1099,7 +1279,9 @@ def build_app(ctx: AppContext) -> Any:
         if not video_id or not isinstance(number, int) or number < 0:
             return gr.update(), gr.update()
         if kind == "part":
-            clip, _, details = _show_segment(store.segment_id_for(video_id, number))
+            # Without the card, which would push the map down.
+            segment_id = store.segment_id_for(video_id, number)
+            clip, _, details = _show_segment(segment_id, with_card=False)
             return clip, details
         mind_map = store.get_mind_map(ctx.tables, video_id)
         if kind != "theme" or mind_map is None or number >= len(mind_map.themes):
@@ -1145,10 +1327,45 @@ def build_app(ctx: AppContext) -> Any:
             db_stats_markdown(ctx.tables, ctx.db_path),
         )
 
+    # -- Scene card callbacks (Database tab) --
+    analyze_run = _CancellableRun()
+
+    def _on_analyze(
+        video_id: str, rebuild: bool, vlm_url: str, vlm_model: str
+    ) -> Iterator[tuple[int, str]]:
+        with analyze_run as cancel_event:
+            for update in run_analyze_streaming(
+                ctx,
+                video_id,
+                rebuild=rebuild,
+                vlm_url=(vlm_url or "").strip() or DEFAULT_VLM_URL,
+                vlm_model=(vlm_model or "").strip() or DEFAULT_VLM_MODEL,
+                cancel_event=cancel_event,
+            ):
+                yield round(update.fraction * 100), update.log
+
+    def _on_analyze_selected(
+        video_id: str, rebuild: bool, vlm_url: str, vlm_model: str
+    ) -> Iterator[tuple[int, str]]:
+        if not video_id:
+            raise gr.Error("Click a video in the table first.")
+        yield from _on_analyze(video_id, rebuild, vlm_url, vlm_model)
+
+    def _on_analyze_all(rebuild: bool, vlm_url: str, vlm_model: str) -> Iterator[tuple[int, str]]:
+        yield from _on_analyze("", rebuild, vlm_url, vlm_model)
+
+    def _on_cancel_analyze() -> None:
+        if analyze_run.cancel():
+            gr.Info("Stopping after the current segment…")
+        else:
+            gr.Info("No analysis is currently running.")
+
+    def _refresh_counts() -> tuple[str, list[list[Any]]]:
+        videos_df = _table_rows(list_videos(ctx.tables), VIDEOS_COLUMNS)
+        return db_stats_markdown(ctx.tables, ctx.db_path), videos_df
+
     # -- Ingest tab callbacks --
-    ingest_cancel = threading.Event()
-    ingest_lock = threading.Lock()
-    ingest_running = False
+    ingest_run = _CancellableRun()
 
     def _on_discover(root: str, include: str, exclude: str) -> list[list[Any]]:
         root_str = (root or "").strip()
@@ -1182,11 +1399,7 @@ def build_app(ctx: AppContext) -> Any:
         frame_max_long_edge: int,
         force: bool,
     ) -> Iterator[tuple[int, str]]:
-        nonlocal ingest_running
-        with ingest_lock:
-            ingest_running = True
-            ingest_cancel.clear()
-        try:
+        with ingest_run as ingest_cancel:
             root_str = (root or "").strip()
             if not root_str:
                 yield 100, "no path provided"
@@ -1217,16 +1430,9 @@ def build_app(ctx: AppContext) -> Any:
                 cancel_event=ingest_cancel,
             ):
                 yield round(update.fraction * 100), update.log
-        finally:
-            with ingest_lock:
-                ingest_running = False
 
     def _on_cancel() -> None:
-        with ingest_lock:
-            active = ingest_running
-            if active:
-                ingest_cancel.set()
-        if active:
+        if ingest_run.cancel():
             gr.Info("Cancelling ingest…")
         else:
             gr.Info("No ingest is currently running.")
@@ -1417,6 +1623,18 @@ def build_app(ctx: AppContext) -> Any:
                             label="SQL filter (optional)",
                             placeholder="start_s >= 60",
                         )
+                        with gr.Accordion("Scene card filters", open=False):
+                            with gr.Row():
+                                kind_in = _card_choice("Kind", scene_cards.Kind)
+                                mood_in = _card_choice("Mood", scene_cards.Mood)
+                            with gr.Row():
+                                setting_in = _card_choice("Setting", scene_cards.Setting)
+                                time_of_day_in = _card_choice("Time of day", scene_cards.TimeOfDay)
+                            place_in = gr.Textbox(
+                                label="Place contains",
+                                placeholder="cellar",
+                                info="These leave out segments without a scene card.",
+                            )
                         search_btn = gr.Button("Search", variant="primary")
                     with gr.Column(scale=3):
                         video = gr.Video(
@@ -1434,6 +1652,7 @@ def build_app(ctx: AppContext) -> Any:
                         )
 
                 raw_hits_state = gr.State([])
+                card_filters = [kind_in, mood_in, setting_in, time_of_day_in, place_in]
 
                 search_btn.click(
                     fn=_on_search,
@@ -1444,6 +1663,7 @@ def build_app(ctx: AppContext) -> Any:
                         limit_in,
                         filter_in,
                         visual_weight_in,
+                        *card_filters,
                     ],
                     outputs=[results_table, raw_hits_state],
                 )
@@ -1456,6 +1676,7 @@ def build_app(ctx: AppContext) -> Any:
                         limit_in,
                         filter_in,
                         visual_weight_in,
+                        *card_filters,
                     ],
                     outputs=[results_table, raw_hits_state],
                 )
@@ -1508,9 +1729,28 @@ def build_app(ctx: AppContext) -> Any:
                     label="Videos · click a row to drill in",
                     interactive=False,
                     wrap=True,
-                    column_widths=["16%", "26%", "9%", "11%", "10%", "7%", "7%", "7%", "7%"],
+                    column_widths=["15%", "22%", "9%", "6%", "12%", "10%", "6%", "6%", "7%", "7%"],
                 )
                 selected_vid = gr.Textbox(label="Selected video_id", interactive=False)
+                with gr.Accordion("Scene cards", open=False):
+                    gr.Markdown(
+                        "Have the local model describe what each segment shows, so search can "
+                        "find it. Allow 10 to 15 seconds per segment. You can cancel and "
+                        "continue later."
+                    )
+                    with gr.Row():
+                        analyze_btn = gr.Button("Analyze selected video", variant="primary")
+                        analyze_all_btn = gr.Button("Analyze every video")
+                        analyze_cancel_btn = gr.Button("Cancel", variant="stop")
+                    analyze_rebuild = gr.Checkbox(
+                        value=False, label="Replace the cards already made"
+                    )
+                    analyze_progress = gr.Slider(
+                        0, 100, value=0, step=1, label="Progress (%)", interactive=False
+                    )
+                    analyze_log = gr.Textbox(
+                        label="Log", lines=8, max_lines=16, interactive=False, autoscroll=True
+                    )
                 with gr.Row():
                     db_clip = gr.Video(
                         label=CLIP_LABEL, height=320, autoplay=True, interactive=False
@@ -1593,7 +1833,21 @@ def build_app(ctx: AppContext) -> Any:
                     outputs=[reindex_status, stats_md],
                 )
 
-            # Defined after the Ingest tab, whose model server settings it uses.
+            # Defined after the Ingest tab, whose model server settings they use.
+            for button, handler, chosen in (
+                (analyze_btn, _on_analyze_selected, [selected_vid]),
+                (analyze_all_btn, _on_analyze_all, []),
+            ):
+                button.click(
+                    fn=handler,
+                    inputs=[*chosen, analyze_rebuild, vlm_url_in, vlm_model_in],
+                    outputs=[analyze_progress, analyze_log],
+                    concurrency_id="analyze",
+                    concurrency_limit=1,
+                ).then(fn=_refresh_counts, outputs=[stats_md, videos_table])
+            analyze_cancel_btn.click(
+                fn=_on_cancel_analyze, concurrency_limit=None, show_progress="hidden"
+            )
             map_build_btn.click(
                 fn=_on_build_map,
                 inputs=[map_video, vlm_url_in, vlm_model_in],

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import textwrap
 import threading
 from typing import Any
 
@@ -17,6 +18,10 @@ __all__ = [
 ]
 
 DEFAULT_TEXT_MODEL = "intfloat/multilingual-e5-large-instruct"
+# The model ignores everything past 512 tokens, so longer text is embedded in
+# pieces of this size and averaged.
+_PASSAGE_CHARS = 1000
+
 DEFAULT_E5_TASK = "Given a web search query, retrieve relevant passages that answer the query"
 
 
@@ -62,6 +67,27 @@ class E5Embedder:
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
         return _l2_normalize(arr)
+
+    def encode_documents(self, texts: list[str]) -> np.ndarray:
+        """Like `encode_passages`, but text of any length counts in full.
+
+        Long texts are embedded in pieces and averaged.
+        """
+        pieces = [
+            textwrap.wrap(t, _PASSAGE_CHARS) if len(t) > _PASSAGE_CHARS else [t] for t in texts
+        ]
+        flat = [p for group in pieces for p in group]
+        vecs = self.encode_passages(flat)
+        if vecs.shape[0] != len(flat):
+            raise RuntimeError(
+                f"text embedder returned {vecs.shape[0]} vectors for {len(flat)} passages"
+            )
+        out = np.empty((len(texts), TEXT_EMBED_DIM), dtype=np.float32)
+        first = 0
+        for i, group in enumerate(pieces):
+            out[i] = vecs[first : first + len(group)].mean(axis=0)
+            first += len(group)
+        return _l2_normalize(out)
 
     def encode_query(self, query: str, task: str | None = None) -> np.ndarray:
         prefixed = _format_query(query, task)

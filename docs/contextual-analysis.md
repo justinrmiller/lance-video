@@ -2,8 +2,9 @@
 
 **Status: in progress.** Built: segments cut by meaning with a title and summary
 each, a mind map with a summary and themes for each video, shot detection, stored
-word timings, and the local model client. Not built: richer scene details, people,
-and questions about a video. Not tried: a film.
+word timings, the local model client, and scene cards describing what each segment
+shows, which search can match and filter on. Not built: people across scenes, and
+questions about a video.
 
 A video is cut into parts that are each about one thing, and each can be found by
 what was said or what is on screen. That answers "where is the clip about X?"
@@ -156,11 +157,11 @@ leave more room.
 ## Suggested order
 
 1. **Shots and semantic segments:** done, except for a timeline in the UI.
-2. **Scenes:** group shots, describe each scene, and make the descriptions searchable.
+2. **Scenes:** done per segment, as scene cards made by `lance-video analyze`.
 3. **Whole video:** synopsis, themes and chapters are done; people across scenes are not.
 4. **Questions** over the scene layer, with cited clips.
 
-Before step 2, hand-label the scene boundaries of one short film and one talk.
+Before step 4, hand-label the scene boundaries of one short film and one talk.
 Without that, there is no way to tell whether a prompt or model change helped.
 
 ## Decisions needed

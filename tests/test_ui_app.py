@@ -514,7 +514,15 @@ def test_list_videos_and_segments_round_float32_noise(fresh_ctx: AppContext) -> 
 
 def test_schema_markdown_explains_every_column(ctx: AppContext) -> None:
     md = ui_app.schema_markdown(ctx.tables)
-    for name in ("videos", "segments", "frames", "timelines", "mind_maps", "_metadata"):
+    for name in (
+        "videos",
+        "segments",
+        "frames",
+        "timelines",
+        "mind_maps",
+        "scene_cards",
+        "_metadata",
+    ):
         assert f"#### `{name}`" in md
     assert "|  |" not in md  # a column without a note
     assert "| `text_embedding` | vector of 1024 |" in md

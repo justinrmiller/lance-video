@@ -7,7 +7,7 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 /* ----------------------------------------------------------- CLI colours */
 
-const CLI_TOKEN = /(#[^\n]*)|("(?:[^"\\]|\\.)*"?|'[^']*'?)|(--?[A-Za-z0-9-]+)|(\b(?:uv|run|lance-video|git|cd|python)\b)|(\b(?:ingest|search|mindmap|info|reindex|ui|sync|clone)\b)/g;
+const CLI_TOKEN = /(#[^\n]*)|("(?:[^"\\]|\\.)*"?|'[^']*'?)|(--?[A-Za-z0-9-]+)|(\b(?:uv|run|lance-video|git|cd|python)\b)|(\b(?:ingest|search|mindmap|analyze|info|reindex|ui|sync|clone)\b)/g;
 
 function highlightCli(text) {
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -54,6 +54,8 @@ document.querySelectorAll("code.cli").forEach((el) => {
     'lance-video search "tidepools at sunset" --mode multi',
     "lance-video ingest ./videos",
     "lance-video mindmap",
+    "lance-video analyze",
+    'lance-video search "a skeleton in the cellar" --mood frightening',
     'lance-video search "expert systems" --mode text --limit 5',
     'lance-video search --image ./frame.jpg --mode visual --filter "start_s >= 60"',
     'lance-video search "soldering switches" --mode multi --visual-weight 0.4',

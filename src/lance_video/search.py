@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -24,6 +25,8 @@ FTS_INDEX_NAME = "text_idx"
 TEXT_VEC_INDEX_NAME = "text_embedding_idx"
 VISUAL_VEC_INDEX_NAME = "visual_embedding_idx"
 FRAMES_VEC_INDEX_NAME = "frames_visual_embedding_idx"
+CARDS_FTS_INDEX_NAME = "cards_text_idx"
+CARDS_VEC_INDEX_NAME = "cards_text_embedding_idx"
 
 # This module plumbs the text / visual / multi search modes over LanceDB.
 
@@ -45,6 +48,8 @@ class SearchHit:
     # What the segment is about; empty for fixed-length segments.
     title: str = ""
     summary: str = ""
+    # What is seen, from the segment's scene card; empty without one.
+    description: str = ""
     components: dict[str, float] = field(default_factory=dict)
     # Timestamp of the frame that matched, for hits found by visual similarity.
     frame_t_s: float | None = None
@@ -101,10 +106,7 @@ def _visual_search(
         # reaches at least `limit` distinct segments.
         fetch = limit * (MAX_FRAMES_PER_SEGMENT - 1)
         rows += _vector_search(tables.frames, "visual_embedding", qvec, fetch, sql_filter)
-    best: dict[str, dict[str, Any]] = {}
-    for row in sorted(rows, key=lambda r: float(r["_distance"])):
-        best.setdefault(row["segment_id"], row)
-    return list(best.values())[:limit]
+    return _first_per_segment(sorted(rows, key=lambda r: float(r["_distance"])))[:limit]
 
 
 def _fts_search(
@@ -118,6 +120,97 @@ def _fts_search(
         builder = builder.where(sql_filter)
     rows: list[dict[str, Any]] = builder.limit(limit).to_arrow().to_pylist()
     return rows
+
+
+@dataclass(frozen=True)
+class _Scope:
+    """What a search may return: SQL for each kind of table, or None for everything."""
+
+    segments: str | None = None  # also for `frames`, which has the same columns
+    cards: str | None = None
+
+
+def _scope(tables: store.StoreTables, sql_filter: str | None, card_filter: str | None) -> _Scope:
+    """Turn filters on segments and on scene cards into ones each table can run."""
+    if card_filter:
+        ids = store.in_filter("segment_id", store.find_segment_ids(tables.scene_cards, card_filter))
+        sql_filter = f"({sql_filter}) AND {ids}" if sql_filter else ids
+    if not sql_filter or tables.scene_cards.count_rows() == 0:
+        return _Scope(sql_filter)
+    # Cards lack most of the columns that a filter on segments can name.
+    allowed = store.find_segment_ids(tables.segments, sql_filter)
+    return _Scope(sql_filter, store.in_filter("segment_id", allowed))
+
+
+def _with_segments(
+    tables: store.StoreTables, card_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Swap each scene card found for its segment, keeping the order and distance."""
+    if not card_rows:
+        return []
+    ids = [r["segment_id"] for r in card_rows]
+    found = (
+        tables.segments.search()
+        .where(store.in_filter("segment_id", ids))
+        .select(["segment_id", "video_id", "idx", "start_s", "end_s", "text"])
+        .limit(len(ids))
+        .to_arrow()
+        .to_pylist()
+    )
+    segments = {r["segment_id"]: r for r in found}
+    return [
+        {**segments[r["segment_id"]], "_distance": r.get("_distance")}
+        for r in card_rows
+        if r["segment_id"] in segments
+    ]
+
+
+def _meaning_search(
+    tables: store.StoreTables, qvec: np.ndarray, limit: int, scope: _Scope
+) -> list[dict[str, Any]]:
+    """Rank segments by how close their speech or their scene card is to the query.
+
+    Whichever is closer counts, once. Cards are no closer to queries in general than
+    speech is, so this alone barely moves segments without a card.
+    """
+    rows = _vector_search(tables.segments, "text_embedding", qvec, limit, scope.segments)
+    if tables.scene_cards.count_rows() > 0:
+        cards = _vector_search(tables.scene_cards, "text_embedding", qvec, limit, scope.cards)
+        rows = sorted(rows + _with_segments(tables, cards), key=lambda r: float(r["_distance"]))
+    return _first_per_segment(rows)[:limit]
+
+
+def _word_search(
+    tables: store.StoreTables, query: str, limit: int, scope: _Scope
+) -> list[dict[str, Any]]:
+    """Rank segments by the query's words, in their speech or their scene card.
+
+    Word scores from two tables can't be compared, so the two rankings take turns and
+    a segment keeps its better place. Where only some segments have cards, this favors
+    those that do. A missing index leaves out that ranking.
+    """
+    speech: list[dict[str, Any]] = []
+    cards: list[dict[str, Any]] = []
+    try:
+        speech = _fts_search(tables.segments, query, limit, scope.segments)
+    except Exception as exc:  # noqa: BLE001 - want to fall back rather than fail the whole search
+        logger.warning("FTS unavailable, falling back to vector-only text search: %s", exc)
+    if tables.scene_cards.count_rows() > 0:
+        try:
+            cards = _with_segments(
+                tables, _fts_search(tables.scene_cards, query, limit, scope.cards)
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("no word index on scene cards; run reindex: %s", exc)
+    turns = [r for pair in zip_longest(speech, cards) for r in pair if r is not None]
+    return _first_per_segment(turns)[:limit]
+
+
+def _first_per_segment(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    best: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        best.setdefault(row["segment_id"], row)
+    return list(best.values())
 
 
 def _rrf_fuse(
@@ -170,7 +263,8 @@ def _fetch_video_index(
 ) -> dict[str, dict[str, Any]]:
     """Resolve the `videos` rows referenced by `rows`, keyed by video_id.
 
-    Each gets a `topics` list with what its segments are about, if known.
+    Each gets a `topics` list with what its segments are about, if known, and the
+    `descriptions` of these rows' segments that have a scene card.
 
     Only the videos actually referenced by the current result set are read,
     rather than scanning the entire `videos` table on every query.
@@ -178,7 +272,11 @@ def _fetch_video_index(
     ids = {r["video_id"] for r in rows}
     topics = store.get_topics(tables, ids)
     videos = store.get_videos_by_ids(tables, ids)
-    return {vid: {**row, "topics": topics.get(vid, [])} for vid, row in videos.items()}
+    descriptions = store.get_card_descriptions(tables, {r["segment_id"] for r in rows})
+    return {
+        vid: {**row, "topics": topics.get(vid, []), "descriptions": descriptions}
+        for vid, row in videos.items()
+    }
 
 
 def _hit_from_row(
@@ -204,6 +302,7 @@ def _hit_from_row(
         text=str(row.get("text") or ""),
         title=topic.title,
         summary=topic.summary,
+        description=video.get("descriptions", {}).get(row["segment_id"], ""),
         score=score,
         components=components or {},
         frame_t_s=frame_t_s,
@@ -246,8 +345,12 @@ def search_text(
     *,
     limit: int = 10,
     sql_filter: str | None = None,
+    card_filter: str | None = None,
 ) -> list[SearchHit]:
-    """e5 vector search + FTS BM25 over `text`, fused via RRF.
+    """e5 vector search + FTS BM25 over speech and scene cards, fused via RRF.
+
+    `card_filter` is SQL on `scene_cards` (see `store.card_filter_sql`); segments
+    without a card never pass it.
 
     This is "hybrid" retrieval. We implement it as two separate searches
     fused with RRF rather than going through LanceDB's `query_type='hybrid'`
@@ -256,13 +359,9 @@ def search_text(
     if limit < 1:
         raise ValueError(f"limit must be >= 1, got {limit}")
     qvec = text_embedder.encode_query(query)
-    vec_rows = _vector_search(tables.segments, "text_embedding", qvec, limit * 3, sql_filter)
-
-    fts_rows: list[dict[str, Any]] = []
-    try:
-        fts_rows = _fts_search(tables.segments, query, limit * 3, sql_filter)
-    except Exception as exc:  # noqa: BLE001 - want to fall back rather than fail the whole search
-        logger.warning("FTS unavailable, falling back to vector-only text search: %s", exc)
+    scope = _scope(tables, sql_filter, card_filter)
+    vec_rows = _meaning_search(tables, qvec, limit * 3, scope)
+    fts_rows = _word_search(tables, query, limit * 3, scope)
 
     videos = _fetch_video_index(tables, vec_rows + fts_rows)
     rows_by_sid: dict[str, dict[str, Any]] = {r["segment_id"]: r for r in vec_rows + fts_rows}
@@ -300,6 +399,7 @@ def search_visual(
     image: Image.Image | bytes | Path | None = None,
     limit: int = 10,
     sql_filter: str | None = None,
+    card_filter: str | None = None,
 ) -> list[SearchHit]:
     """Cross-modal SigLIP search against `visual_embedding`.
 
@@ -320,7 +420,7 @@ def search_visual(
         assert query is not None
         qvec = vision_embedder.encode_text(query)
 
-    rows = _visual_search(tables, qvec, limit, sql_filter)
+    rows = _visual_search(tables, qvec, limit, _scope(tables, sql_filter, card_filter).segments)
     videos = _fetch_video_index(tables, rows)
     return [
         _hit_from_row(
@@ -343,6 +443,7 @@ def search_multi(
     limit: int = 10,
     visual_weight: float = 0.4,
     sql_filter: str | None = None,
+    card_filter: str | None = None,
 ) -> list[SearchHit]:
     """Weighted RRF blend of text-mode and visual-mode rankings.
 
@@ -356,16 +457,15 @@ def search_multi(
         raise ValueError(f"visual_weight {visual_weight} must be in [0, 1]")
 
     text_weight = 1.0 - visual_weight
+    scope = _scope(tables, sql_filter, card_filter)
     text_rows: list[dict[str, Any]] = []
     vis_rows: list[dict[str, Any]] = []
     if text_weight > 0.0:
         text_qvec = text_embedder.encode_query(query)
-        text_rows = _vector_search(
-            tables.segments, "text_embedding", text_qvec, limit * 3, sql_filter
-        )
+        text_rows = _meaning_search(tables, text_qvec, limit * 3, scope)
     if visual_weight > 0.0:
         vis_qvec = vision_embedder.encode_text(query)
-        vis_rows = _visual_search(tables, vis_qvec, limit * 3, sql_filter)
+        vis_rows = _visual_search(tables, vis_qvec, limit * 3, scope.segments)
 
     fused = _normalize_fused_scores(
         _rrf_fuse(
@@ -399,6 +499,8 @@ class IndexStatus:
     vec_text: str
     vec_visual: str
     vec_frames: str = "skipped (no extra frames)"
+    fts_cards: str = "skipped (no scene cards)"
+    vec_cards: str = "skipped (no scene cards)"
 
 
 # IVF index training (kmeans + PQ codebook) needs a floor of rows; below this
@@ -436,16 +538,7 @@ def ensure_indexes(tables: store.StoreTables, *, replace: bool = False) -> Index
     existing = _existing_index_names(segments)
 
     # FTS — works on any row count.
-    if FTS_INDEX_NAME in existing and not replace:
-        fts_status = "exists"
-    else:
-        try:
-            segments.create_index("text", config=FTS(), replace=replace, name=FTS_INDEX_NAME)
-            fts_status = "ok"
-        except Exception as exc:  # noqa: BLE001
-            fts_status = f"skipped: {exc}"
-            logger.warning("FTS index build failed: %s", exc)
-
+    fts_status = _ensure_fts_index(segments, FTS_INDEX_NAME, existing, replace=replace)
     vec_text_status = _ensure_vector_index(
         segments, "text_embedding", TEXT_VEC_INDEX_NAME, existing, replace=replace
     )
@@ -463,7 +556,26 @@ def ensure_indexes(tables: store.StoreTables, *, replace: bool = False) -> Index
             _existing_index_names(tables.frames),
             replace=replace,
         )
+    if tables.scene_cards.count_rows() > 0:
+        cards = tables.scene_cards
+        existing = _existing_index_names(cards)
+        status.fts_cards = _ensure_fts_index(cards, CARDS_FTS_INDEX_NAME, existing, replace=replace)
+        status.vec_cards = _ensure_vector_index(
+            cards, "text_embedding", CARDS_VEC_INDEX_NAME, existing, replace=replace
+        )
     return status
+
+
+def _ensure_fts_index(table: Any, index_name: str, existing: set[str], *, replace: bool) -> str:
+    """Build the word index on `text` if needed and return its status text."""
+    if index_name in existing and not replace:
+        return "exists"
+    try:
+        table.create_index("text", config=FTS(), replace=replace, name=index_name)
+        return "ok"
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("FTS index build failed: %s", exc)
+        return f"skipped: {exc}"
 
 
 def _ensure_vector_index(
@@ -504,6 +616,7 @@ class DBInfo:
     frames: int = 0  # every sampled frame, including each segment's main keyframe
     semantic_videos: int = 0
     mind_maps: int = 0
+    scene_cards: int = 0
 
 
 def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> DBInfo:
@@ -521,6 +634,7 @@ def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> 
         frames=n_segments + int(tables.frames.count_rows()),
         semantic_videos=int(tables.timelines.count_rows("segment_strategy = 'semantic'")),
         mind_maps=int(tables.mind_maps.count_rows()),
+        scene_cards=int(tables.scene_cards.count_rows()),
     )
 
 

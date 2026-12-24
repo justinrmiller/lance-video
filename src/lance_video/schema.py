@@ -12,6 +12,7 @@ SEGMENTS_TABLE = "segments"
 FRAMES_TABLE = "frames"
 TIMELINES_TABLE = "timelines"
 MIND_MAPS_TABLE = "mind_maps"
+SCENE_CARDS_TABLE = "scene_cards"
 METADATA_TABLE = "_metadata"
 
 # Blob storage opt-in: tagging a `large_binary` column with
@@ -131,6 +132,31 @@ mind_maps_schema = pa.schema(
 )
 
 
+# One row per analyzed segment: what it shows, as described by the local model.
+scene_cards_schema = pa.schema(
+    [
+        pa.field("segment_id", pa.string()),
+        pa.field("video_id", pa.string()),
+        pa.field("idx", pa.int32()),
+        pa.field("description", pa.string()),
+        pa.field("kind", pa.string()),
+        pa.field("place", pa.string()),
+        pa.field("setting", pa.string()),
+        pa.field("time_of_day", pa.string()),
+        pa.field("mood", pa.string()),
+        pa.field("people", pa.list_(pa.string())),
+        pa.field("actions", pa.list_(pa.string())),
+        pa.field("objects", pa.list_(pa.string())),
+        pa.field("topics", pa.list_(pa.string())),
+        pa.field("screen_text", pa.list_(pa.string())),
+        pa.field("text", pa.string()),
+        pa.field("text_embedding", pa.list_(pa.float32(), TEXT_EMBED_DIM)),
+        pa.field("model", pa.string()),
+        pa.field("prompt_version", pa.int32()),
+    ]
+)
+
+
 # Small free-form key/value table used to persist things like the embedding
 # model identifiers the DB was built with. This is what `info` reads and what
 # re-ingest checks against to detect a model swap.
@@ -149,6 +175,7 @@ TABLE_NOTES = {
     FRAMES_TABLE: "Frames beyond each segment's main keyframe, so visual search finds more.",
     TIMELINES_TABLE: "One row per video: what was heard and seen when, and each segment's topic.",
     MIND_MAPS_TABLE: "One row per video with a mind map.",
+    SCENE_CARDS_TABLE: "One row per analyzed segment: what it shows, from `lance-video analyze`.",
     METADATA_TABLE: "Settings of the store itself.",
 }
 
@@ -200,6 +227,24 @@ COLUMN_NOTES = {
         **_SHARED_NOTES,
         "summary": "What the whole video is about",
         "themes": "Its main themes, each with the `idx` of its segments",
+    },
+    SCENE_CARDS_TABLE: {
+        **_SHARED_NOTES,
+        "description": "What is seen and what happens",
+        "kind": "Such as `dialogue`, `action` or `slide or screen`",
+        "place": "The kind of place, or `unclear`",
+        "setting": "`indoors`, `outdoors`, `both` or `unclear`",
+        "time_of_day": "`day`, `night`, `dawn or dusk` or `unclear`",
+        "mood": "Such as `tense` or `neutral`",
+        "people": "Who is seen, described but not named",
+        "actions": "What they do",
+        "objects": "Notable things seen",
+        "topics": "What it is about",
+        "screen_text": "Words readable in the picture",
+        "text": "The card, with the segment's title and summary, as one text for searching",
+        "text_embedding": "That text as a vector, from the text model",
+        "model": "The model that wrote the card",
+        "prompt_version": "Which version of the instructions it was given",
     },
     METADATA_TABLE: {
         "key": "Such as the name of an embedding model setting",
