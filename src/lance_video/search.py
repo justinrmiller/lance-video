@@ -504,6 +504,7 @@ class DBInfo:
     frames: int = 0  # every sampled frame, including each segment's main keyframe
     semantic_videos: int = 0
     mind_maps: int = 0
+    scene_cards: int = 0
 
 
 def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> DBInfo:
@@ -521,6 +522,7 @@ def db_info(tables: store.StoreTables, *, db_path: Path | str | None = None) -> 
         frames=n_segments + int(tables.frames.count_rows()),
         semantic_videos=int(tables.timelines.count_rows("segment_strategy = 'semantic'")),
         mind_maps=int(tables.mind_maps.count_rows()),
+        scene_cards=int(tables.scene_cards.count_rows()),
     )
 
 

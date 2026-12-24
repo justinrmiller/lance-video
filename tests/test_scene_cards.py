@@ -1,0 +1,212 @@
+from __future__ import annotations
+
+import io
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+from typer.testing import CliRunner
+
+from lance_video import cli as cli_mod
+from lance_video import scene_cards, store
+from lance_video.scene_cards import CardAnswer, make_cards, searchable_text, segments_to_do
+from lance_video.store import StoreTables, Topic
+from lance_video.vlm import LocalVLM, VLMError
+from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
+
+runner = CliRunner()
+
+_ANSWER: dict[str, Any] = {
+    "description": "Bars fill the screen.",
+    "kind": "slide or screen",
+    "place": "Slide",
+    "setting": "unclear",
+    "time_of_day": "unclear",
+    "mood": "calm",
+    "people": [],
+    "actions": ["none"],
+    "objects": ["bars", " bars "],
+    "topics": ["color"],
+    "screen_text": ["Total $4,275"],
+}
+
+
+class _CardVLM(LocalVLM):
+    """Answers every question with `_ANSWER`, except the calls numbered in `bad`."""
+
+    prompts: list[str]
+    pictures: list[list[bytes]]
+    bad: set[int]
+    down: bool
+
+    def __init__(self, bad: tuple[int, ...] = ()) -> None:
+        super().__init__(model="fake-vlm")
+        for name, value in (("prompts", []), ("pictures", []), ("bad", set(bad)), ("down", False)):
+            object.__setattr__(self, name, value)
+
+    def check(self, *_: Any) -> None:
+        if self.down:
+            raise VLMError("server is gone")
+
+    def ask(self, prompt: str, schema: Any, *, images: Any = (), **_: Any) -> Any:
+        self.prompts.append(prompt)
+        self.pictures.append(list(images))
+        if len(self.prompts) in self.bad:
+            raise VLMError("reply was cut off")
+        return schema.model_validate(_ANSWER)
+
+
+@pytest.fixture
+def db_path(tmp_path: Path, fixture_video: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The 10 s fixture video, ingested as five 2 s segments."""
+    monkeypatch.setattr(cli_mod, "get_transcriber", lambda *a, **kw: fake_transcriber())
+    monkeypatch.setattr(cli_mod, "get_text_embedder", lambda *a, **kw: fake_text_embedder())
+    monkeypatch.setattr(cli_mod, "get_vision_embedder", lambda *a, **kw: fake_vision_embedder())
+    shutil.copy(fixture_video, tmp_path / "vid.mp4")
+    path = tmp_path / "db"
+    _ingest(tmp_path, path)
+    return path
+
+
+def _ingest(folder: Path, db_path: Path, *extra: str) -> None:
+    args = ["ingest", str(folder / "vid.mp4"), "--segment-by", "fixed", "--segment-seconds", "2"]
+    args += ["--no-merge-short-tail", "--frame-max-long-edge", "128", "--db-path", str(db_path)]
+    result = runner.invoke(cli_mod.app, [*args, *extra])
+    assert result.exit_code == 0, result.output
+
+
+def _open(db_path: Path) -> tuple[StoreTables, str]:
+    tables = store.ensure_tables(store.connect(db_path))
+    [video] = store.list_video_names(tables)
+    return tables, video.video_id
+
+
+def _make(tables: StoreTables, vlm: LocalVLM, vid: str) -> list[scene_cards.CardResult]:
+    segments = segments_to_do(tables, vid)
+    return list(make_cards(tables, vlm, fake_text_embedder(), vid, segments))
+
+
+def test_cards_are_stored_per_segment(db_path: Path) -> None:
+    tables, vid = _open(db_path)
+    topics = [Topic(f"Title {i}", "Summary.") for i in range(5)]
+    store.upsert_timeline(tables, store.Timeline(vid, "semantic", [], [], topics))
+    vlm = _CardVLM()
+    results = _make(tables, vlm, vid)
+
+    cards = store.get_scene_cards(tables, vid)
+    assert [c.idx for c in cards] == [0, 1, 2, 3, 4]
+    assert [r.card.segment_id for r in results if r.card] == [c.segment_id for c in cards]
+    card = cards[1]
+    assert (card.model, card.prompt_version) == ("fake-vlm", scene_cards.PROMPT_VERSION)
+    assert card.place == "unclear" and card.actions == [] and card.objects == ["bars"]
+    assert card.text.startswith("Title 1. Summary. Bars fill the screen.")
+    [expected] = fake_text_embedder().encode_documents([card.text])
+    assert card.text_embedding == pytest.approx(expected.tolist())
+    # The model must not see the title, whose mistakes it would repeat.
+    assert "green." in vlm.prompts[1] and "Title" not in "".join(vlm.prompts)
+
+
+def test_a_failed_segment_is_skipped_and_retried_later(db_path: Path) -> None:
+    tables, vid = _open(db_path)
+    results = _make(tables, _CardVLM(bad=(2,)), vid)
+    assert [r.error for r in results] == ["", "reply was cut off", "", "", ""]
+    assert [s["idx"] for s in segments_to_do(tables, vid)] == [1]
+    assert len(segments_to_do(tables, vid, rebuild=True)) == 5
+
+
+def test_stops_when_the_server_is_gone(db_path: Path) -> None:
+    tables, vid = _open(db_path)
+    vlm = _CardVLM(bad=(3,))
+    object.__setattr__(vlm, "down", True)
+    with pytest.raises(VLMError, match="server is gone"):
+        _make(tables, vlm, vid)
+    assert [c.idx for c in store.get_scene_cards(tables, vid)] == [0, 1]
+
+
+def test_cards_from_older_instructions_are_redone(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables, vid = _open(db_path)
+    _make(tables, _CardVLM(), vid)
+    assert segments_to_do(tables, vid) == []
+    monkeypatch.setattr(scene_cards, "PROMPT_VERSION", scene_cards.PROMPT_VERSION + 1)
+    assert len(_make(tables, _CardVLM(), vid)) == 5
+    assert tables.scene_cards.count_rows() == 5
+
+
+def test_reingest_and_delete_remove_cards(db_path: Path, tmp_path: Path) -> None:
+    tables, vid = _open(db_path)
+    _make(tables, _CardVLM(), vid)
+    _ingest(tmp_path, db_path, "--force")
+    tables, vid = _open(db_path)
+    assert tables.scene_cards.count_rows() == 0
+    _make(tables, _CardVLM(), vid)
+    store.delete_video(tables, vid)
+    assert tables.scene_cards.count_rows() == 0
+
+
+def test_stops_if_another_process_reingests_the_video(db_path: Path) -> None:
+    tables, vid = _open(db_path)
+    segments = segments_to_do(tables, vid)
+    results = make_cards(tables, _CardVLM(), fake_text_embedder(), vid, segments)
+    next(results)
+    other, _ = _open(db_path)
+    values = {"ingested_at": datetime.now(UTC)}
+    other.videos.update(where=f"video_id = '{vid}'", values=values)
+    with pytest.raises(ValueError, match="ingested again"):
+        next(results)
+
+
+def test_pictures_come_from_the_file_or_else_the_store(
+    db_path: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    tables, vid = _open(db_path)
+    from_file, stored = _CardVLM(), _CardVLM()
+    _make(tables, from_file, vid)
+    assert not caplog.records
+    (tmp_path / "vid.mp4").unlink()
+    tables.scene_cards.delete("true")
+    _make(tables, stored, vid)
+    assert "using the smaller frames" in caplog.text
+    for vlm, small in ((from_file, False), (stored, True)):
+        assert all(vlm.pictures)
+        width = Image.open(io.BytesIO(vlm.pictures[0][0])).width
+        assert (width <= 128) is small
+
+
+def test_searchable_text_leaves_out_unclear() -> None:
+    answer = CardAnswer.model_validate({**_ANSWER, "place": "unclear"})
+    text = searchable_text(answer, None)
+    assert "unclear" not in text
+    assert "slide or screen, calm" in text and "Total $4,275" in text
+
+
+def test_prompt_lists_every_option() -> None:
+    for choices in (scene_cards.Kind, scene_cards.Setting, scene_cards.TimeOfDay, scene_cards.Mood):
+        assert scene_cards._options(choices) in scene_cards._PROMPT
+
+
+def test_analyze_command_resumes_and_rebuilds(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _CardVLM(bad=(2,))
+    monkeypatch.setattr(cli_mod, "LocalVLM", lambda *_: fake)
+    args = ["analyze", "--db-path", str(db_path)]
+
+    first = runner.invoke(cli_mod.app, args)
+    assert first.exit_code == 1, first.output
+    assert "[2/5] 00:00:02–00:00:04" in first.output and "FAILED: reply was cut off" in first.output
+    assert "4 cards made" in first.output
+
+    second = runner.invoke(cli_mod.app, args)
+    assert second.exit_code == 0 and "[1/1]" in second.output
+    assert len(fake.prompts) == 6
+    assert "already has a card" in runner.invoke(cli_mod.app, args).output
+    assert len(fake.prompts) == 6
+    assert runner.invoke(cli_mod.app, [*args, "--rebuild"]).exit_code == 0
+    assert len(fake.prompts) == 11
+    assert "cards:    5" in runner.invoke(cli_mod.app, ["info", "--db-path", str(db_path)]).output
+    assert runner.invoke(cli_mod.app, ["analyze", "nope", *args[1:]]).exit_code == 2

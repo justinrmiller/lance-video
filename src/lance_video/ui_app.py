@@ -477,6 +477,7 @@ def db_stats_markdown(tables: store.StoreTables, db_path: Path | str | None = No
         f"- segments: **{info.segments}**\n"
         f"- frames: **{info.frames}**\n"
         f"- mind maps: **{info.mind_maps}**\n"
+        f"- scene cards: **{info.scene_cards}**\n"
         f"- text embed model: `{info.text_embed_model or '(not set)'}`\n"
         f"- vision embed model: `{info.vision_embed_model or '(not set)'}`\n"
         f"- local model for `semantic` cuts and mind maps: {_local_model()}\n\n"
@@ -493,6 +494,7 @@ def schema_markdown(tables: store.StoreTables) -> str:
         tables.frames,
         tables.timelines,
         tables.mind_maps,
+        tables.scene_cards,
         tables.metadata,
     ):
         notes = schema.COLUMN_NOTES[table.name]

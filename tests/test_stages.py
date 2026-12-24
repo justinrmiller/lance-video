@@ -13,6 +13,7 @@ from lance_video.config import (
     FrameSamplingConfig,
     SegmentationConfig,
 )
+from lance_video.embed_text import E5Embedder
 from lance_video.models import Transcript, TranscriptWord
 from lance_video.shots import ShotChange
 from lance_video.stages import (
@@ -230,12 +231,10 @@ def test_embed_text_stage_rejects_vector_count_mismatch(
     SegmentStage().run(ctx)
 
     class _BadTextEmbedder:
-        model_name = "bad"
-
-        def encode_passages(self, _texts: list[str]) -> np.ndarray:
+        def encode(self, _texts: list[str], **_: object) -> np.ndarray:
             return np.zeros((1, 1024), dtype=np.float32)
 
-    ctx.text_embedder = _BadTextEmbedder()  # type: ignore[assignment]
+    ctx.text_embedder = E5Embedder("bad", "cpu", _BadTextEmbedder())
     with pytest.raises(RuntimeError, match="text embedder returned 1 vectors"):
         EmbedTextStage().run(ctx)
 

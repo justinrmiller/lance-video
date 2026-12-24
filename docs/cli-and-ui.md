@@ -3,8 +3,8 @@
 ## CLI
 
 The entry point is `lance-video` (Typer app in `cli.py`); run any command with
-`uv run lance-video <command>`. Six commands: `ingest`, `search`, `info`,
-`reindex`, `mindmap`, `ui`.
+`uv run lance-video <command>`. Seven commands: `ingest`, `search`, `info`,
+`reindex`, `mindmap`, `analyze`, `ui`.
 
 ### `ingest`
 
@@ -91,6 +91,31 @@ without one this builds and stores it, which needs the model server.
 | `--rebuild` | off | Build again even if one is stored. |
 | `--vlm-url` / `--vlm-model` | as for `ingest` | The model server. |
 | `--db-path` | `./lance-video.db` | Must exist. |
+
+### `analyze`
+
+Makes a **scene card** for each segment of videos already ingested, with the local
+model: a description, the kind of scene, place, indoors or outdoors, time of day, mood,
+people, actions, objects, topics and on-screen text. It takes roughly 10 to 15 seconds
+per segment on an M-series Mac. Each card is saved as it is made, so you can stop with Ctrl-C and run
+it again to continue. A segment that fails is reported and retried on the next run.
+Search does not use the cards yet.
+
+```bash
+uv run lance-video analyze              # every video
+uv run lance-video analyze "haunted"    # videos with this in their path
+```
+
+| Flag | Default | Notes |
+|---|---|---|
+| `NAME` (arg) | every video | Part of a video's path. |
+| `--rebuild` | off | Replace cards already made. |
+| `--vlm-url` / `--vlm-model` | as for `ingest` | The model server. |
+| `--db-path` | `./lance-video.db` | Must exist. |
+| `--device` | `auto` | For the text embedding model. |
+
+Exit codes: `1` if any segment failed, `2` if nothing matched or the model server is
+missing.
 
 ### `ui`
 

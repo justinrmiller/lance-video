@@ -52,12 +52,12 @@ gradient from pure/leaf modules up to the orchestration and front ends.
 | Orchestration | `stages.py` | `Stage` protocol + eight concrete stages + `PipelineContext`. |
 | | `pipeline.py` | `process_video` / `process_directory`. |
 | Retrieval | `search.py` | `search_text` / `search_visual` / `search_multi`, RRF, `ensure_indexes`, `db_info`. |
-| Front ends | `cli.py` | Typer app: `ingest` / `search` / `info` / `reindex` / `ui`. |
+| Front ends | `cli.py` | Typer app: `ingest` / `search` / `info` / `reindex` / `mindmap` / `analyze` / `ui`. |
 | | `ui_app.py` | Gradio Blocks app + testable `run_search` / `play_clip`. |
 
 ## Data model
 
-Six tables, defined in `schema.py` and opened/created idempotently by
+Seven tables, defined in `schema.py` and opened/created idempotently by
 `store.ensure_tables`.
 
 ### `videos` — one row per ingested file
@@ -89,6 +89,14 @@ summary per segment, empty for fixed segments).
 ### `mind_maps` — one row per video with a mind map
 `video_id`, `summary` of the whole video, and `themes` (title, summary, and the `idx`
 of each segment about it). Every segment is in exactly one theme.
+
+### `scene_cards` — one row per analyzed segment
+Filled by `lance-video analyze`, not by ingest. `segment_id` (FK), `video_id` (FK), `idx`,
+`description`, `kind`, `place`, `setting`, `time_of_day`, `mood`, lists of `people`,
+`actions`, `objects`, `topics` and `screen_text`, then `text` (the card with the
+segment's title and summary, for searching), `text_embedding` (1024), and the `model`
+and `prompt_version` that made it. Cards from an older `prompt_version` are redone by the
+next `analyze`. Re-ingesting or deleting a video removes its cards.
 
 ### `_metadata` — free-form key/value
 Currently persists the two embedding-model identifiers the store was built with

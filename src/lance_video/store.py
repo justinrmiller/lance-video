@@ -15,6 +15,7 @@ from lance_video.schema import (
     FRAMES_TABLE,
     METADATA_TABLE,
     MIND_MAPS_TABLE,
+    SCENE_CARDS_TABLE,
     SEGMENTS_TABLE,
     TEXT_EMBED_DIM,
     TIMELINES_TABLE,
@@ -23,6 +24,7 @@ from lance_video.schema import (
     frames_schema,
     metadata_schema,
     mind_maps_schema,
+    scene_cards_schema,
     segments_schema,
     timelines_schema,
     videos_schema,
@@ -213,6 +215,30 @@ class MindMap:
 
 
 @dataclass(frozen=True)
+class SceneCard:
+    """What one segment shows. `text` is all of it as one searchable text."""
+
+    segment_id: str
+    video_id: str
+    idx: int
+    description: str
+    kind: str
+    place: str
+    setting: str
+    time_of_day: str
+    mood: str
+    people: list[str]
+    actions: list[str]
+    objects: list[str]
+    topics: list[str]
+    screen_text: list[str]
+    text: str
+    text_embedding: list[float]
+    model: str
+    prompt_version: int
+
+
+@dataclass(frozen=True)
 class VideoKeyframe:
     """One stored frame's JPEG plus the timing needed to label it."""
 
@@ -235,6 +261,7 @@ class StoreTables:
     frames: lancedb.table.Table
     timelines: lancedb.table.Table
     mind_maps: lancedb.table.Table
+    scene_cards: lancedb.table.Table
     metadata: lancedb.table.Table
 
 
@@ -286,6 +313,7 @@ def ensure_tables(db: lancedb.DBConnection) -> StoreTables:
     frames = _open_or_create(db, FRAMES_TABLE, frames_schema)
     timelines = _open_or_create(db, TIMELINES_TABLE, timelines_schema)
     mind_maps = _open_or_create(db, MIND_MAPS_TABLE, mind_maps_schema)
+    scene_cards = _open_or_create(db, SCENE_CARDS_TABLE, scene_cards_schema)
     metadata = _open_or_create(db, METADATA_TABLE, metadata_schema)
     return StoreTables(
         db=db,
@@ -294,6 +322,7 @@ def ensure_tables(db: lancedb.DBConnection) -> StoreTables:
         frames=frames,
         timelines=timelines,
         mind_maps=mind_maps,
+        scene_cards=scene_cards,
         metadata=metadata,
     )
 
@@ -323,13 +352,14 @@ def upsert_video(tables: StoreTables, row: VideoRow) -> None:
 
 
 def delete_video(tables: StoreTables, video_id: str) -> None:
-    """Remove the video row, its segments, their extra frames, its timeline and mind map."""
+    """Remove the video row and everything stored about that video."""
     escaped = _escape_sql_str(video_id)
     tables.videos.delete(f"video_id = '{escaped}'")
     tables.segments.delete(f"video_id = '{escaped}'")
     tables.frames.delete(f"video_id = '{escaped}'")
     tables.timelines.delete(f"video_id = '{escaped}'")
     tables.mind_maps.delete(f"video_id = '{escaped}'")
+    tables.scene_cards.delete(f"video_id = '{escaped}'")
 
 
 # -- segment upsert -----------------------------------------------------------
@@ -415,6 +445,23 @@ def get_mind_map(tables: StoreTables, video_id: str) -> MindMap | None:
     if not rows:
         return None
     return MindMap(video_id, rows[0]["summary"], [Theme(**t) for t in rows[0]["themes"]])
+
+
+def upsert_scene_card(tables: StoreTables, card: SceneCard) -> None:
+    tables.scene_cards.delete(f"segment_id = '{_escape_sql_str(card.segment_id)}'")
+    tables.scene_cards.add(pa.Table.from_pylist([asdict(card)], schema=scene_cards_schema))
+
+
+def get_scene_cards(tables: StoreTables, video_id: str) -> list[SceneCard]:
+    """Return the cards of `video_id` in segment order; segments not analyzed have none."""
+    rows = (
+        tables.scene_cards.search()
+        .where(f"video_id = '{_escape_sql_str(video_id)}'")
+        .limit(None)
+        .to_arrow()
+        .to_pylist()
+    )
+    return sorted((SceneCard(**r) for r in rows), key=lambda c: c.idx)
 
 
 def get_topics(tables: StoreTables, video_ids: Iterable[str]) -> dict[str, list[Topic]]:

@@ -17,7 +17,7 @@ Deep-dive docs live in [`docs/`](docs/README.md): `architecture.md`,
 
 ```bash
 uv sync --all-groups                 # install runtime + dev deps
-uv run pytest                        # tests (452 passed, 6 skipped)
+uv run pytest                        # tests (462 passed, 6 skipped)
 uv run ruff check src tests          # lint
 uv run ruff format --check src tests scripts
 uv run ty check                      # static types (Astral's `ty`, not mypy)
@@ -25,7 +25,7 @@ LV_INTEGRATION=1 uv run pytest tests/test_integration_real_models.py   # opt-in,
 
 uv run lance-video ingest ./videos --db-path ./lance-video.db
 uv run lance-video search "..." --mode text|visual|multi
-uv run lance-video info | reindex | mindmap
+uv run lance-video info | reindex | mindmap | analyze
 uv run lance-video ui                # Gradio at http://127.0.0.1:7860
 ```
 
@@ -49,7 +49,8 @@ Source is `src/lance_video/`. Rough layering (leaf → orchestration → front e
   group the resulting parts into themes (and to draw the map).
 - **Models (lazy, process-cached)**: `transcribe.py`, `embed_text.py`,
   `embed_vision.py`.
-- **Storage**: `store.py` (LanceDB, six tables: `videos` / `segments` / `frames` / `timelines` / `mind_maps` /
+- **Storage**: `store.py` (LanceDB, seven tables: `videos` / `segments` / `frames` / `timelines` / `mind_maps` /
+  `scene_cards` /
   `_metadata`).
 - **Orchestration**: `stages.py` (8-stage `Stage` protocol), `pipeline.py`.
 - **Retrieval**: `search.py`. **Front ends**: `cli.py` (Typer), `ui_app.py`
@@ -84,7 +85,11 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
   (`conftest.py` blocks it). The model picks from numbered moments, never timestamps; keep it
   that way. Length must not influence the cuts. `timelines.topics` is aligned with
   segment `idx`.
-- **Text embeddings** stop at 512 tokens, so `EmbedTextStage` averages pieces.
+- **Text embeddings** stop at 512 tokens, so use `E5Embedder.encode_documents`, which
+  averages pieces, for anything that can be long.
+- **Scene cards** (`scene_cards.py`, `lance-video analyze`): don't show the model the
+  segment's title or summary, whose mistakes it repeats, and list every allowed value in the
+  prompt; the schema alone forces it into wrong ones. Raise `PROMPT_VERSION` when either changes.
 - **Shot scores**: ffmpeg's `scene` compares only brightness on YUV input, so
   `shots.py` converts to RGB first. It samples 5 fps because slide fades are
   invisible at full rate.

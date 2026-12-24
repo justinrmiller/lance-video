@@ -6,7 +6,7 @@ from typing import cast
 
 import typer
 
-from lance_video import discovery, mindmap, pipeline, search, store
+from lance_video import discovery, mindmap, pipeline, scene_cards, search, store
 from lance_video.config import (
     DEFAULT_INCLUDE,
     MAX_FRAMES_PER_SEGMENT,
@@ -257,6 +257,70 @@ def mindmap_cmd(
         raise typer.Exit(code=2)
 
 
+@app.command("analyze")
+def analyze_cmd(
+    name: str = typer.Argument("", help="Part of a video's path; empty for every video."),
+    rebuild: bool = typer.Option(False, "--rebuild", help="Replace the cards already made."),
+    vlm_url: str = typer.Option(DEFAULT_VLM_URL, "--vlm-url"),
+    vlm_model: str = typer.Option(DEFAULT_VLM_MODEL, "--vlm-model"),
+    db_path: str = typer.Option("./lance-video.db", "--db-path"),
+    device: str = typer.Option("auto", "--device"),
+) -> None:
+    """Describe what each segment shows, with the local model.
+
+    Makes a scene card per segment: a description, the kind of scene, place, mood,
+    people, objects, topics and on-screen text. Stop it any time; running it again
+    continues with the segments that have no card yet.
+    """
+    try:
+        resolve_device(device)
+        vlm = LocalVLM(vlm_url, vlm_model)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    target = _resolve_db_path(db_path, must_exist=True)
+    tables = store.ensure_tables(store.connect(target))
+    videos = [v for v in store.list_video_names(tables) if name.lower() in v.name.lower()]
+    if not videos:
+        typer.echo("no matching videos", err=True)
+        raise typer.Exit(code=2)
+    failed = 0
+    embedder = None
+    for video in videos:
+        typer.echo(f"\n{video.name}")
+        segments = scene_cards.segments_to_do(tables, video.video_id, rebuild=rebuild)
+        if not segments:
+            typer.echo("  every segment already has a card")
+            continue
+        made = 0
+        try:
+            if embedder is None:
+                vlm.check()
+                # The store's own text model, so cards can be compared with its segments.
+                text_model, _ = store.get_embedding_models(tables)
+                embedder = get_text_embedder(text_model or DEFAULT_TEXT_MODEL, device)
+            started = time.monotonic()
+            results = scene_cards.make_cards(tables, vlm, embedder, video.video_id, segments)
+            for n, result in enumerate(results, start=1):
+                seconds = time.monotonic() - started
+                when = search.format_time_range(result.start_s, result.end_s)
+                note = result.card.description if result.card else f"FAILED: {result.error}"
+                typer.echo(f"  [{n}/{len(segments)}] {when} ({seconds:.0f}s)  {note}")
+                made += result.card is not None
+                failed += result.card is None
+                started = time.monotonic()
+        except (VLMError, ValueError) as exc:
+            typer.echo(f"  {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            if made:
+                tables.scene_cards.optimize()  # each card was a write of its own
+        typer.echo(f"  {made} cards made")
+    if failed:
+        typer.echo(f"\n{failed} segments failed; run analyze again to retry them", err=True)
+        raise typer.Exit(code=1)
+
+
 @app.command("search")
 def search_cmd(
     query: str = typer.Argument("", help="Text query (omit if using --image)."),
@@ -373,6 +437,7 @@ def info_cmd(
     typer.echo(f"videos:   {info.videos}")
     typer.echo(f"segments: {info.segments}")
     typer.echo(f"frames:   {info.frames}")
+    typer.echo(f"cards:    {info.scene_cards}")
     typer.echo("embedding models:")
     typer.echo(f"  text:   {info.text_embed_model or '(not set)'}")
     typer.echo(f"  vision: {info.vision_embed_model or '(not set)'}")

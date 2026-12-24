@@ -18,12 +18,12 @@ see the top-level [README](../README.md); these pages go deeper.
 **segments** where its subject or scene changes, and for every segment stores: the transcript text for that window,
 a text embedding (e5-instruct, 1024-d), a visual embedding of a keyframe
 (SigLIP 2, 1152-d), the keyframe JPEG, and a short MP4 clip. Everything lands in
-a single **LanceDB** store (six tables: `videos`, `segments`, `frames`, `timelines`, `mind_maps`,
-`_metadata`),
+a single **LanceDB** store (seven tables: `videos`, `segments`, `frames`, `timelines`, `mind_maps`,
+`scene_cards`, `_metadata`),
 with the JPEG and MP4 kept out-of-line via Lance **Blob V2** columns (or legacy
 Blob V1 on older format 2.1 stores). Search
 runs three ways — `text` (hybrid e5 vector + full-text BM25), `visual` (SigLIP
 cross-modal, text-or-image query), and `multi` (a weighted blend of the two) —
 fused with reciprocal-rank fusion. A [Typer](https://typer.tiangolo.com/) CLI
-(`ingest` / `search` / `info` / `reindex` / `mindmap` / `ui`) and a [Gradio](https://gradio.app/)
+(`ingest` / `search` / `info` / `reindex` / `mindmap` / `analyze` / `ui`) and a [Gradio](https://gradio.app/)
 web app are the two front ends.
