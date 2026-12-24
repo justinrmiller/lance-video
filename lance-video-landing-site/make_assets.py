@@ -129,6 +129,7 @@ def og_image() -> Image.Image:
     """1200x630 Open Graph preview card matching the neutral dark palette."""
     card = Image.new("RGB", (1200, 630), DARK_BG)
     shot = Image.open(DOCS_SHOTS / "search-dark.png").convert("RGB")
+    shot = shot.crop((0, 0, shot.width, shot.width * 5 // 8))
     shot = shot.resize((800, 500), Image.Resampling.LANCZOS)
     x, y = 516, 130
     shadow = Image.new("L", card.size, 0)

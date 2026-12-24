@@ -6,7 +6,7 @@ A Python pipeline that indexes a directory of videos into a LanceDB store with m
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png">
-  <img src="docs/screenshots/search-light.png" alt="lance-video Search web UI showing query controls, the selected clip player, and ranked search results.">
+  <img src="docs/screenshots/search-light.png" alt="The Search tab: a search for guests arriving in funeral cars finds the hearse scene in House on Haunted Hill, with the clip, its scene card and the ranked results.">
 </picture>
 
 ```mermaid

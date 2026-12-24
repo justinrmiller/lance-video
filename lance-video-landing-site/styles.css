@@ -294,7 +294,7 @@ nav { margin-left: auto; margin-right: 12px; }
 }
 @media (min-width: 960px) { .hero { padding: 72px 0 88px; } }
 
-.hero-copy { max-width: 800px; margin: 0 auto 48px; text-align: center; }
+.hero-copy { max-width: 800px; margin: 0 auto; text-align: center; }
 .hero-copy h1 { margin-top: 4px; }
 
 .editor-pill {
@@ -340,7 +340,6 @@ nav { margin-left: auto; margin-right: 12px; }
 
 .lead { font-size: 1.12rem; color: var(--soft); max-width: 42em; margin-inline: auto; text-wrap: pretty; }
 .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 28px; }
-.hero-shot { max-width: 1100px; margin: 0 auto; }
 
 /* Capability strip ------------------------------------------------------- */
 

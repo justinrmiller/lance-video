@@ -76,14 +76,6 @@
             Python 3.14+ &middot; ffmpeg &middot; uv &middot; Runs locally on CUDA, Apple Silicon or CPU
           </p>
         </div>
-
-        <figure class="hero-shot shot">
-          <picture>
-            <source data-shot-source data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" srcset="assets/search-dark.webp" media="(prefers-color-scheme: dark)">
-            <img data-shot data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" src="assets/search-light.webp" width="1440" height="900"
-                 alt="lance-video Search web UI showing a multi-mode search query, a results table with scores, titles, timestamps, and transcript snippets, and the selected clip in the video player.">
-          </picture>
-        </figure>
       </div>
     </section>
 
@@ -136,8 +128,8 @@
             <figure class="tour-shot shot">
               <picture>
                 <source data-shot-source data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" srcset="assets/search-dark.webp" media="(prefers-color-scheme: dark)">
-                <img data-shot data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" src="assets/search-light.webp" width="1440" height="900" loading="lazy"
-                     alt="The Search tab: query controls on the left, a video player showing the selected slide clip above a table of matching clips with rank, score, title, time range, and transcript snippet.">
+                <img data-shot data-dark="assets/search-dark.webp" data-light="assets/search-light.webp" src="assets/search-light.webp" width="1280" height="1130" loading="lazy"
+                     alt="The Search tab: a search for guests arriving in funeral cars, with the hearse scene from House on Haunted Hill in the video player, its summary and scene card below, and a table of matching clips with score, title, time and transcript.">
               </picture>
             </figure>
             <div class="tour-copy">
@@ -147,10 +139,11 @@
                 <li>Search by transcript (<code>text</code>), by what is on screen (<code>visual</code>), or blend both together (<code>multi</code>) with a slider.</li>
                 <li>Narrow results with a SQL filter, such as <code>start_s &gt;= 60</code> to skip the first minute.</li>
                 <li>Each result shows the title of its part. Click a row to play that exact clip and read its summary.</li>
+                <li>Shown here: guests on their way to the party in <cite>House on Haunted Hill</cite> (1959).</li>
               </ul>
               <div class="code-wrap">
-                <pre class="cli-block"><code class="cli">lance-video search "columnar storage" --mode multi --visual-weight 0.4</code></pre>
-                <button type="button" class="copy-btn js-only" data-copy="lance-video search &quot;columnar storage&quot; --mode multi --visual-weight 0.4">Copy</button>
+                <pre class="cli-block"><code class="cli">lance-video search "guests arrive in funeral cars" --mode multi --visual-weight 0.4</code></pre>
+                <button type="button" class="copy-btn js-only" data-copy="lance-video search &quot;guests arrive in funeral cars&quot; --mode multi --visual-weight 0.4">Copy</button>
               </div>
             </div>
           </article>
