@@ -482,6 +482,9 @@ html:not(.js) .arch-panel[hidden] { display: block; }
 .table-grid { display: grid; gap: 20px; }
 @media (min-width: 640px) { .table-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 960px) { .table-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 640px) {
+  .table-grid > :last-child:nth-child(6n + 1) { grid-column: 1 / -1; } /* no lone card in the last row */
+}
 .table-grid .card-head {
   font-family: var(--mono); text-transform: none; letter-spacing: 0;
   font-size: 0.85rem; color: var(--text);

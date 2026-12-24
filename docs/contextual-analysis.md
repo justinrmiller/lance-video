@@ -2,8 +2,9 @@
 
 **Status: in progress.** Built: segments cut by meaning with a title and summary
 each, a mind map with a summary and themes for each video, shot detection, stored
-word timings, and the local model client. Not built: richer scene details, people,
-and questions about a video. Not tried: a film.
+word timings, the local model client, and scene cards describing what each segment
+shows, which search can match and filter on. Not built: people across scenes, and
+questions about a video.
 
 A video is cut into parts that are each about one thing, and each can be found by
 what was said or what is on screen. That answers "where is the clip about X?"

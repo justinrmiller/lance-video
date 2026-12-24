@@ -8,21 +8,34 @@ flowchart TD
         direction TB
         W[discovery.walk] --> P["probe.get_meta<br/>ffprobe → VideoMeta"]
         P --> T["transcribe<br/>faster-whisper → Transcript"]
-        T --> S["segmenter.compute_segments<br/>overlapping start–end windows"]
-        S --> C["clipper.extract_clip_bytes<br/>precise ffmpeg → mp4 bytes"]
-        S --> F["frames.extract_keyframe<br/>accurate ffmpeg → jpeg + PIL"]
-        C --> ET["embed_text<br/>e5-instruct → 1024-d, L2-normalized"]
-        F --> EV["embed_vision<br/>SigLIP 2 → 1152-d, L2-normalized"]
-        ET --> UP["store.upsert_video / upsert_segments"]
-        EV --> UP
+        T --> S{"segment_by"}
+        S -->|semantic| SS["shots + semantic_segmenter<br/>Qwen 4 picks the cuts and titles"]
+        S -->|fixed| SF["segmenter.compute_segments<br/>overlapping start–end windows"]
+        SS --> MM["mindmap.build_mind_map<br/>Qwen 4 groups parts into themes"]
+        SS --> C["clipper.extract_clip_bytes<br/>precise ffmpeg → mp4 bytes"]
+        SF --> C
+        C --> F["frames.extract_keyframe<br/>accurate ffmpeg → jpeg + PIL"]
+        F --> ET["embed_text<br/>e5-instruct → 1024-d, L2-normalized"]
+        ET --> EV["embed_vision<br/>SigLIP 2 → 1152-d, L2-normalized"]
+        EV --> UP["WriteStage<br/>store.upsert_*"]
+        MM --> UP
         UP --> IDX["search.ensure_indexes<br/>FTS + IVF, idempotent"]
     end
 
-    IDX --> DB[("LanceDB<br/>videos · segments · _metadata")]
+    IDX --> DB[("LanceDB<br/>videos · segments · frames · timelines<br/>mind_maps · scene_cards · _metadata")]
+
+    subgraph analyze["Analyze — CLI analyze or UI Database tab"]
+        direction TB
+        FW["scene_cards.find_work<br/>segments without a card"] --> MC["scene_cards.make_cards<br/>frames + speech → Qwen 4 → card → e5"]
+        MC --> IC["scene_cards.index_cards"]
+    end
+
+    DB --> FW
+    IC -->|scene_cards| DB
 
     subgraph query["Search — CLI search or UI Search tab"]
         direction TB
-        QQ[query] --> ENC[encode] --> SR["LanceDB vector / FTS<br/>→ RRF fuse → hits"]
+        QQ[query] --> ENC[encode] --> SR["LanceDB vector / FTS over speech, cards and frames<br/>→ RRF fuse → hits"]
         SR --> HIT["hit → store.read_segment_blob clip_bytes → play"]
     end
 
