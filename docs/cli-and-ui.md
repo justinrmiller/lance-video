@@ -148,7 +148,7 @@ constructs the Blocks; `launch` starts the server. The footer ("Use via API /
 Built with Gradio") is hidden via a `css` rule on `launch`.
 
 The pure functions `run_search(ctx, query, mode, image, limit, sql_filter,
-visual_weight)` and `play_clip(ctx, raw_hits, selected_index)` are plain Python
+visual_weight, card_filter)` and `play_clip(ctx, raw_hits, selected_index)` are plain Python
 and unit-tested without Gradio (`tests/test_ui_app.py`).
 
 ### Ingest tab
@@ -164,13 +164,14 @@ transcriber loads lazily on first run; the search embedders load at app start.
 ### Search tab
 - **Query** textbox, **Mode** radio (`text` / `visual` / `multi`), **Limit** and
   **Visual weight** sliders, an optional **Query image** upload, and an optional
-  **SQL filter**.
+  **SQL filter**. **Scene card filters** keep only segments whose card has a kind, mood,
+  setting, time of day or place, in every mode.
 - Results render as a **table** (`gr.Dataframe`, columns `# · score · title ·
   time · text · video`) **below** the video player. `run_search` returns `(table_rows,
   raw_hits)`; the raw hits (`SearchHit`s) are stashed in a `gr.State`.
 - **Click a row** → `results_table.select` → `_on_select` resolves the row index
   against the stashed hits and `play_clip` streams that segment's `clip_bytes`
-  into the `gr.Video` player above the table, with the segment's title and summary.
+  into the `gr.Video` player above the table, with the segment's title, summary and scene card.
 
 ### Mind map tab
 Shows what a whole video is about: a summary, then the video in the middle of a map
@@ -189,8 +190,16 @@ models, the local model a `semantic` ingest would use now, indexes); a collapsed
 **Schema** section read from the live tables, with notes from `schema.py`; a videos dataframe (click a row to load that video's segments
 and keyframe gallery; `segmented_by` shows how it was cut); the segments in order
 with their titles and summaries, like chapters; a clip player and full keyframe side by side (click
-a gallery frame or a segment row to fill both from the stored blobs); a **Rebuild indexes** button (updates stats); and a collapsed "Danger zone" that
+a gallery frame or a segment row to fill both from the stored blobs); a **Rebuild indexes** button (updates stats);
+a collapsed **Scene cards** section (below); and a collapsed "Danger zone" that
 deletes the selected video and its segments behind an "I understand" checkbox.
+
+**Scene cards** makes them for the selected video or every video, like
+`lance-video analyze`, using the model server set in the Ingest tab.
+`run_analyze_streaming` yields progress after each card. **Cancel** takes effect once the
+current segment is done; finished cards are kept, and analyzing again continues from
+there. The videos table counts each video's `cards`, and a segment's card shows under the
+player.
 
 ### Guide tab
 An in-app reference explaining how the **Ingest**, **Search**, **Mind map**,

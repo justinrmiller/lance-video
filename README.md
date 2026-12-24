@@ -94,7 +94,7 @@ The first ingest downloads Whisper, e5-instruct and SigLIP 2 to `~/.cache/huggin
 git clone https://github.com/justinrmiller/lance-video.git
 cd lance-video
 uv sync
-uv run pytest -v     # 473 passed, 6 skipped
+uv run pytest -v     # 479 passed, 6 skipped
 ```
 
 ### Ingest
@@ -148,6 +148,7 @@ The UI is a Gradio 6 Blocks app styled with a restrained neutral dark/light them
 - **Free-form text query** — no menu, no pre-computed vectors. Each query is encoded server-side on click.
 - **Mode switcher** — `text` (e5 + FTS hybrid), `visual` (SigLIP 2 cross-modal), `multi` (RRF blend of both).
 - **Image upload** — drop in any image; SigLIP 2 encodes it and searches against every sampled frame.
+- **Scene card filters** — keep only segments whose card has a kind, mood, setting, time of day or place.
 - **SQL filter** — pass a `WHERE` expression like `start_s >= 60` straight to LanceDB.
 - **Results table** — a `gr.Dataframe` of hits (`# · score · title · time · text · video`), rendered below the video player.
 - **Inline clip playback** — click a row; the segment's `clip_bytes` blob column is read out, written to a tempfile, and fed to the `<video>` player with autoplay.
@@ -163,6 +164,7 @@ The UI is a Gradio 6 Blocks app styled with a restrained neutral dark/light them
 - Middle: videos dataframe; click a row to load its segments, in order with titles and summaries, and its keyframe gallery.
 - Clip viewer: click a keyframe or a segment row to play its stored clip next to the full keyframe.
 - Danger zone (collapsed accordion): delete the selected video + its segments, gated by an "I understand…" checkbox (clears selection and resets the checkbox afterward).
+- **Scene cards** (collapsed accordion): **Analyze** the selected video or every video, as `lance-video analyze` does, with progress and Cancel. A segment's card shows under the player here and in Search.
 - **Rebuild indexes** button = `lance-video reindex` (drops + creates FTS + IVF on both embedding columns).
 
 **Guide** — built-in reference explaining how the **Ingest**, **Search**, **Mind map**, **Database**, and **Guide** tabs work and what each control does.
@@ -205,7 +207,7 @@ lance-video/
 │   ├── store.py                   # LanceDB connect / URI helpers / upsert / blob reads
 │   ├── transcribe.py              # ffmpeg audio decode + faster-whisper + map_text_to_window
 │   └── ui_app.py                  # Gradio 6 Blocks app, neutral theme, Guide tab, pure helpers
-└── tests/                         # 473 tests (+ 6 opt-in integration tests)
+└── tests/                         # 479 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -225,7 +227,7 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                                                              # 473 passed, 6 skipped
+uv run pytest -v                                                              # 479 passed, 6 skipped
 uv run ruff check src tests scripts lance-video-landing-site/make_assets.py   # lint
 uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py  # formatting gate
 uv run ty check                                                               # static type check (Astral's `ty`)

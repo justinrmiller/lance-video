@@ -308,9 +308,7 @@ def analyze_cmd(
             results = scene_cards.make_cards(tables, vlm, embedder, work)
             for n, result in enumerate(results, start=1):
                 seconds = time.monotonic() - started
-                when = search.format_time_range(result.start_s, result.end_s)
-                note = result.card.description if result.card else f"FAILED: {result.error}"
-                typer.echo(f"  [{n}/{len(work.segments)}] {when} ({seconds:.0f}s)  {note}")
+                typer.echo(f"  [{n}/{len(work.segments)}] ({seconds:.0f}s) {result}")
                 made += result.card is not None
                 failed += result.card is None
                 started = time.monotonic()
@@ -319,11 +317,11 @@ def analyze_cmd(
             raise typer.Exit(code=2) from exc
         finally:
             if made:
-                tables.scene_cards.optimize()  # each card was a write of its own
-                search.ensure_indexes(tables)
-        typer.echo(f"  {made} cards made")
+                scene_cards.index_cards(tables)
+        typer.echo(f"  {made} card{'' if made == 1 else 's'} made")
     if failed:
-        typer.echo(f"\n{failed} segments failed; run analyze again to retry them", err=True)
+        segments = "segment" if failed == 1 else "segments"
+        typer.echo(f"\n{failed} {segments} failed; run analyze again to retry", err=True)
         raise typer.Exit(code=1)
 
 

@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 
-from lance_video import store
+from lance_video import search, store
 from lance_video.config import FrameSamplingConfig
 from lance_video.embed_text import E5Embedder
 from lance_video.frames import FrameExtractError, extract_keyframe
@@ -131,6 +131,10 @@ class CardResult:
     card: SceneCard | None = None
     error: str = ""
 
+    def __str__(self) -> str:
+        note = self.card.description if self.card else f"FAILED: {self.error}"
+        return f"{search.format_time_range(self.start_s, self.end_s)}  {note}"
+
 
 def describe_segment(vlm: LocalVLM, speech: str, pictures: Sequence[bytes]) -> CardAnswer:
     """Ask the model for one segment's card. `pictures` are JPEGs in time order."""
@@ -239,6 +243,12 @@ def make_cards(
             raise ValueError("the video was removed or ingested again; run analyze once more")
         store.upsert_scene_card(tables, card)
         yield CardResult(start_s, end_s, card=card)
+
+
+def index_cards(tables: store.StoreTables) -> None:
+    """Tidy up after `make_cards`, whose every card is a write of its own, for fast search."""
+    tables.scene_cards.optimize()
+    search.ensure_indexes(tables)
 
 
 class _PictureSource:

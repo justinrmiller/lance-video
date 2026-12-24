@@ -2,22 +2,29 @@ from __future__ import annotations
 
 import io
 import shutil
+import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import gradio as gr
 import pytest
 from PIL import Image
 from typer.testing import CliRunner
 
 from lance_video import cli as cli_mod
-from lance_video import scene_cards, store
+from lance_video import scene_cards, store, ui_app
 from lance_video.scene_cards import CardAnswer, find_work, make_cards, searchable_text
 from lance_video.store import StoreTables, Topic
 from lance_video.vlm import LocalVLM, VLMError
 from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 runner = CliRunner()
+
+
+def _handler(demo: Any, name: str) -> Any:
+    return next(fn.fn for fn in demo.fns.values() if fn.name == name)
 
 
 _ANSWER: dict[str, Any] = {
@@ -201,7 +208,7 @@ def test_analyze_command_resumes_and_rebuilds(
 
     first = runner.invoke(cli_mod.app, args)
     assert first.exit_code == 1, first.output
-    assert "[2/5] 00:00:02–00:00:04" in first.output and "FAILED: reply was cut off" in first.output
+    assert "[2/5] (0s) 00:00:02–00:00:04  FAILED: reply was cut off" in first.output
     assert "4 cards made" in first.output
 
     second = runner.invoke(cli_mod.app, args)
@@ -247,3 +254,120 @@ def test_a_segment_without_pictures_is_not_described(
 def test_place_is_tidied(monkeypatch: pytest.MonkeyPatch, place: str, stored: str) -> None:
     monkeypatch.setitem(_ANSWER, "place", place)
     assert scene_cards.describe_segment(_CardVLM(), "", [b"jpeg"]).place == stored
+
+
+# -- web app ------------------------------------------------------------------
+
+
+@pytest.fixture
+def ctx(db_path: Path) -> ui_app.AppContext:
+    tables, _ = _open(db_path)
+    return ui_app.AppContext(db_path, tables, fake_text_embedder(), fake_vision_embedder())
+
+
+def test_analyze_streams_progress_and_continues(
+    ctx: ui_app.AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _CardVLM(bad=(2,))
+    monkeypatch.setattr(ui_app, "LocalVLM", lambda *_: fake)
+    updates = list(ui_app.run_analyze_streaming(ctx))
+    fractions = [u.fraction for u in updates]
+    assert fractions == sorted(fractions) and fractions[-1] == 1.0
+    assert "[1/5] 00:00:00–00:00:02  Bars fill the screen." in updates[-1].log
+    assert "done: 4 cards made, 1 failed" in updates[-1].log
+    assert "waiting" not in updates[-1].log
+    [video] = ui_app.list_videos(ctx.tables)
+    assert (video.segments, video.cards) == (5, 4)
+    assert "cards_text_idx" in str(ctx.tables.scene_cards.list_indices())
+
+    assert "1 card made" in list(ui_app.run_analyze_streaming(ctx, video.video_id))[-1].log
+    assert "already has a card" in list(ui_app.run_analyze_streaming(ctx))[-1].log
+    assert len(fake.prompts) == 6
+    list(ui_app.run_analyze_streaming(ctx, rebuild=True))
+    assert len(fake.prompts) == 11
+    assert list(ui_app.run_analyze_streaming(ctx, "nope"))[-1].log == "no videos to analyze"
+
+
+def test_cancelling_or_closing_keeps_finished_cards(
+    ctx: ui_app.AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ui_app, "LocalVLM", lambda *_: _CardVLM())
+    cancel = threading.Event()
+    log = ""
+    for update in ui_app.run_analyze_streaming(ctx, cancel_event=cancel):
+        log = update.log
+        if "[2/5]" in log:
+            cancel.set()
+    assert "cancelled: 2 cards made" in log and "Analyze again to continue" in log
+    assert ctx.tables.scene_cards.count_rows() == 2
+
+    closed = ui_app.run_analyze_streaming(ctx)
+    assert any("[1/3]" in update.log for update in closed)  # stops early, as a closed page does
+    closed.close()  # type: ignore[attr-defined]
+    assert ctx.tables.scene_cards.count_rows() == 3
+
+
+def test_analyze_reports_problems(ctx: ui_app.AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    down = _CardVLM()
+    object.__setattr__(down, "down", True)
+    monkeypatch.setattr(ui_app, "LocalVLM", lambda *_: down)
+    assert "server is gone\nstopped: 0 cards" in list(ui_app.run_analyze_streaming(ctx))[-1].log
+
+    monkeypatch.setattr(ui_app, "LocalVLM", lambda *_: _CardVLM())
+    updates = ui_app.run_analyze_streaming(ctx)
+    for update in updates:
+        if "[1/5]" in update.log:
+            ctx.tables.videos.update(values={"ingested_at": datetime.now(UTC)})
+            break
+    rest = list(updates)
+    assert "skipped: the video was removed or ingested again" in rest[-1].log
+
+
+def test_analyze_buttons(ctx: ui_app.AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ui_app, "LocalVLM", lambda *_: _CardVLM())
+    demo = ui_app.build_app(ctx)
+    with pytest.raises(gr.Error, match="Click a video"):
+        next(_handler(demo, "_on_analyze_selected")("", False, "", ""))
+    [video] = ui_app.list_videos(ctx.tables)
+    updates = list(_handler(demo, "_on_analyze_selected")(video.video_id, False, "", ""))
+    assert updates[-1][0] == 100 and "5 cards made" in updates[-1][1]
+    assert "already has" in list(_handler(demo, "_on_analyze_all")(False, "", ""))[-1][1]
+    stats, rows = _handler(demo, "_refresh_counts")()
+    assert "scene cards: **5**" in stats and 5 in rows[0]
+    _handler(demo, "_on_cancel_analyze")()
+
+
+def test_cards_show_next_to_the_player_and_filter(
+    ctx: ui_app.AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    demo = ui_app.build_app(ctx)
+    search = _handler(demo, "_on_search")
+    warned: list[str] = []
+    monkeypatch.setattr(gr, "Warning", warned.append)
+    assert search("red", "text", None, 10, "", 0.4, "", "calm")[0] == []
+    assert "no scene cards" in warned.pop()
+
+    monkeypatch.setattr(ui_app, "LocalVLM", lambda *_: _CardVLM())
+    list(ui_app.run_analyze_streaming(ctx))
+    for mode in ui_app.ALLOWED_MODES:
+        assert len(search("red", mode, None, 10, "", 0.4, "", "calm", "", "", "")[0]) == 5
+        assert search("red", mode, None, 10, "", 0.4, "credits", "", "", "", "")[0] == []
+    assert warned == []
+
+    _, hits = search("red", "text", None, 10, "", 0.4)
+    picked = gr.SelectData(None, {"index": [0, 0], "value": None})
+    _, details = _handler(demo, "_on_select")(hits, picked)
+    assert "Bars fill the screen." in details and "- **On screen:** Total $4,275" in details
+    [video] = ui_app.list_videos(ctx.tables)
+    row = gr.SelectData(None, {"index": [0, 0], "value": None, "row_value": [0]})
+    assert "What is seen" in _handler(demo, "_on_segment_select")(video.video_id, row)[2]
+
+
+def test_card_text_is_not_formatted(db_path: Path) -> None:
+    tables, vid = _open(db_path)
+    _make(tables, _CardVLM(), vid)
+    [card, *_] = store.get_scene_cards(tables, vid)
+    shown = ui_app.card_markdown(replace(card, screen_text=["$ _", "<b>*x*</b>"], people=[]))
+    assert r"$ \_ / \<b\>\*x\*\</b\>" in shown
+    assert "People" not in shown and "unclear" not in shown
+    assert ui_app.card_markdown(None) == ""

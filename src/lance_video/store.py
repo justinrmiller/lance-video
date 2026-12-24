@@ -464,6 +464,21 @@ def get_scene_cards(tables: StoreTables, video_id: str) -> list[SceneCard]:
     return sorted((SceneCard(**r) for r in rows), key=lambda c: c.idx)
 
 
+def get_scene_card(tables: StoreTables, segment_id: str) -> SceneCard | None:
+    rows = (
+        tables.scene_cards.search()
+        .where(f"segment_id = '{_escape_sql_str(segment_id)}'")
+        .limit(1)
+        .to_arrow()
+        .to_pylist()
+    )
+    return SceneCard(**rows[0]) if rows else None
+
+
+def count_cards_for_video(tables: StoreTables, video_id: str) -> int:
+    return int(tables.scene_cards.count_rows(f"video_id = '{_escape_sql_str(video_id)}'"))
+
+
 def get_card_descriptions(tables: StoreTables, segment_ids: Iterable[str]) -> dict[str, str]:
     """What is seen in each of these segments, for those with a scene card."""
     ids = set(segment_ids)
