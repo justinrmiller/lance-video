@@ -51,6 +51,11 @@ gradient from pure/leaf modules up to the orchestration and front ends.
 | Storage | `store.py` | LanceDB connect / upsert / blob reads / metadata / embedding-model guard. |
 | Orchestration | `stages.py` | `Stage` protocol + eight concrete stages + `PipelineContext`. |
 | | `pipeline.py` | `process_video` / `process_directory`. |
+| Local model | `vlm.py` | HTTP client for `llama-server` / `mlx_vlm.server`. |
+| | `vlm_server.py` | Starts `llama-server` when none is running. |
+| | `semantic_segmenter.py` | Chooses where to cut. |
+| | `mindmap.py` | Groups the parts of a video into themes and draws them. |
+| | `scene_cards.py` | Describes what each segment shows. |
 | Retrieval | `search.py` | `search_text` / `search_visual` / `search_multi`, RRF, `ensure_indexes`, `db_info`. |
 | Front ends | `cli.py` | Typer app: `ingest` / `search` / `info` / `reindex` / `mindmap` / `analyze` / `ui`. |
 | | `ui_app.py` | Gradio Blocks app + testable `run_search` / `play_clip`. |

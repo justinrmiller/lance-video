@@ -12,12 +12,13 @@ from typer.testing import CliRunner
 
 from lance_video import cli as cli_mod
 from lance_video import scene_cards, store
-from lance_video.scene_cards import CardAnswer, make_cards, searchable_text, segments_to_do
+from lance_video.scene_cards import CardAnswer, find_work, make_cards, searchable_text
 from lance_video.store import StoreTables, Topic
 from lance_video.vlm import LocalVLM, VLMError
 from tests._fakes import fake_text_embedder, fake_transcriber, fake_vision_embedder
 
 runner = CliRunner()
+
 
 _ANSWER: dict[str, Any] = {
     "description": "Bars fill the screen.",
@@ -85,8 +86,7 @@ def _open(db_path: Path) -> tuple[StoreTables, str]:
 
 
 def _make(tables: StoreTables, vlm: LocalVLM, vid: str) -> list[scene_cards.CardResult]:
-    segments = segments_to_do(tables, vid)
-    return list(make_cards(tables, vlm, fake_text_embedder(), vid, segments))
+    return list(make_cards(tables, vlm, fake_text_embedder(), find_work(tables, vid)))
 
 
 def test_cards_are_stored_per_segment(db_path: Path) -> None:
@@ -113,8 +113,8 @@ def test_a_failed_segment_is_skipped_and_retried_later(db_path: Path) -> None:
     tables, vid = _open(db_path)
     results = _make(tables, _CardVLM(bad=(2,)), vid)
     assert [r.error for r in results] == ["", "reply was cut off", "", "", ""]
-    assert [s["idx"] for s in segments_to_do(tables, vid)] == [1]
-    assert len(segments_to_do(tables, vid, rebuild=True)) == 5
+    assert [s["idx"] for s in find_work(tables, vid).segments] == [1]
+    assert len(find_work(tables, vid, rebuild=True).segments) == 5
 
 
 def test_stops_when_the_server_is_gone(db_path: Path) -> None:
@@ -131,7 +131,7 @@ def test_cards_from_older_instructions_are_redone(
 ) -> None:
     tables, vid = _open(db_path)
     _make(tables, _CardVLM(), vid)
-    assert segments_to_do(tables, vid) == []
+    assert find_work(tables, vid).segments == []
     monkeypatch.setattr(scene_cards, "PROMPT_VERSION", scene_cards.PROMPT_VERSION + 1)
     assert len(_make(tables, _CardVLM(), vid)) == 5
     assert tables.scene_cards.count_rows() == 5
@@ -150,14 +150,17 @@ def test_reingest_and_delete_remove_cards(db_path: Path, tmp_path: Path) -> None
 
 def test_stops_if_another_process_reingests_the_video(db_path: Path) -> None:
     tables, vid = _open(db_path)
-    segments = segments_to_do(tables, vid)
-    results = make_cards(tables, _CardVLM(), fake_text_embedder(), vid, segments)
+    work = find_work(tables, vid)
+    results = make_cards(tables, _CardVLM(), fake_text_embedder(), work)
     next(results)
     other, _ = _open(db_path)
     values = {"ingested_at": datetime.now(UTC)}
     other.videos.update(where=f"video_id = '{vid}'", values=values)
     with pytest.raises(ValueError, match="ingested again"):
         next(results)
+    # Also when that happens before the first card, such as while the model loads.
+    with pytest.raises(ValueError, match="ingested again"):
+        next(make_cards(tables, _CardVLM(), fake_text_embedder(), work))
 
 
 def test_pictures_come_from_the_file_or_else_the_store(
@@ -225,3 +228,22 @@ def test_search_command_filters_on_cards(db_path: Path, monkeypatch: pytest.Monk
     assert "no results" in runner.invoke(cli_mod.app, [*args, "--mood", "sad"]).output
     wrong = runner.invoke(cli_mod.app, [*args, "--mood", "scary"])
     assert wrong.exit_code == 2 and "neutral | tense | frightening" in wrong.output
+
+
+def test_a_segment_without_pictures_is_not_described(
+    db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables, vid = _open(db_path)
+    (tmp_path / "vid.mp4").unlink()
+    monkeypatch.setattr(store, "read_video_keyframes", lambda *_: [])
+    vlm = _CardVLM()
+    assert all("no pictures" in r.error for r in _make(tables, vlm, vid))
+    assert vlm.prompts == [] and tables.scene_cards.count_rows() == 0
+
+
+@pytest.mark.parametrize(
+    ("place", "stored"), [(" Unclear ", "unclear"), ("N/A", "unclear"), (" cellar ", "cellar")]
+)
+def test_place_is_tidied(monkeypatch: pytest.MonkeyPatch, place: str, stored: str) -> None:
+    monkeypatch.setitem(_ANSWER, "place", place)
+    assert scene_cards.describe_segment(_CardVLM(), "", [b"jpeg"]).place == stored

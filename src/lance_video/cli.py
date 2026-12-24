@@ -292,8 +292,8 @@ def analyze_cmd(
     embedder = None
     for video in videos:
         typer.echo(f"\n{video.name}")
-        segments = scene_cards.segments_to_do(tables, video.video_id, rebuild=rebuild)
-        if not segments:
+        work = scene_cards.find_work(tables, video.video_id, rebuild=rebuild)
+        if not work.segments:
             typer.echo("  every segment already has a card")
             search.ensure_indexes(tables)
             continue
@@ -305,12 +305,12 @@ def analyze_cmd(
                 text_model, _ = store.get_embedding_models(tables)
                 embedder = get_text_embedder(text_model or DEFAULT_TEXT_MODEL, device)
             started = time.monotonic()
-            results = scene_cards.make_cards(tables, vlm, embedder, video.video_id, segments)
+            results = scene_cards.make_cards(tables, vlm, embedder, work)
             for n, result in enumerate(results, start=1):
                 seconds = time.monotonic() - started
                 when = search.format_time_range(result.start_s, result.end_s)
                 note = result.card.description if result.card else f"FAILED: {result.error}"
-                typer.echo(f"  [{n}/{len(segments)}] {when} ({seconds:.0f}s)  {note}")
+                typer.echo(f"  [{n}/{len(work.segments)}] {when} ({seconds:.0f}s)  {note}")
                 made += result.card is not None
                 failed += result.card is None
                 started = time.monotonic()

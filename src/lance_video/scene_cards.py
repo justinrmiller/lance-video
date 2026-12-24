@@ -16,12 +16,12 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 
-from lance_video import store, vlm_server
+from lance_video import store
 from lance_video.config import FrameSamplingConfig
 from lance_video.embed_text import E5Embedder
 from lance_video.frames import FrameExtractError, extract_keyframe
 from lance_video.store import SceneCard, Topic
-from lance_video.vlm import DEFAULT_VLM_MODEL, LocalVLM, VLMError
+from lance_video.vlm import LocalVLM, VLMError
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +35,9 @@ _PICTURE_EDGE = 1024
 # About 10,000 tokens, which leaves room for the pictures.
 _MAX_SPEECH_CHARS = 40_000
 
+_FILLERS = frozenset({"", "none", "unclear", "unknown", "n/a"})
 # What the model answers for a slide's place, however it is told to say "unclear".
-_NOT_PLACES = frozenset({"", "slide", "screen", "computer screen", "chart"})
+_NOT_PLACES = _FILLERS | {"slide", "screen", "computer screen", "chart"}
 
 Kind = Literal[
     "dialogue",
@@ -138,16 +139,17 @@ def describe_segment(vlm: LocalVLM, speech: str, pictures: Sequence[bytes]) -> C
         speech = speech[:_MAX_SPEECH_CHARS] + " ..."
     prompt = _PROMPT.format(n=len(pictures), speech=speech or "(no speech)")
     answer = vlm.ask(prompt, CardAnswer, images=pictures, max_tokens=2048)
-    if answer.place.strip().lower() in _NOT_PLACES:
-        answer = answer.model_copy(update={"place": "unclear"})
+    place = answer.place.strip()
     lists = ("people", "actions", "objects", "topics", "screen_text")
-    return answer.model_copy(update={name: _tidy(getattr(answer, name)) for name in lists})
+    tidied: dict[str, Any] = {name: _tidy(getattr(answer, name)) for name in lists}
+    tidied["place"] = "unclear" if place.lower() in _NOT_PLACES else place
+    return answer.model_copy(update=tidied)
 
 
 def _tidy(items: Sequence[str]) -> list[str]:
     """Drop repeats, and the fillers the model writes in place of an empty list."""
     kept = dict.fromkeys(item.strip() for item in items)
-    return [item for item in kept if item.lower() not in ("", "none", "unclear", "n/a")]
+    return [item for item in kept if item.lower() not in _FILLERS]
 
 
 def searchable_text(answer: CardAnswer, topic: Topic | None) -> str:
@@ -161,49 +163,60 @@ def searchable_text(answer: CardAnswer, topic: Topic | None) -> str:
     return ". ".join(p.strip().rstrip(".") for p in parts if p.strip())
 
 
-def segments_to_do(
-    tables: store.StoreTables, video_id: str, *, rebuild: bool = False
-) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class Work:
+    """The segments of one video to make cards for, as the store had them."""
+
+    video: dict[str, Any]
+    segments: list[dict[str, Any]]
+
+
+def find_work(tables: store.StoreTables, video_id: str, *, rebuild: bool = False) -> Work:
     """The segments of a video without an up-to-date card, or all with `rebuild`."""
+    # The video is read first: if it is ingested again after this, `make_cards` sees
+    # that its row changed and never puts a card on a segment it wasn't made from.
+    video = store.get_video(tables, video_id)
+    if video is None:
+        raise ValueError(f"video {video_id!r} is not in the store")
     segments = sorted(store.get_segments_for_video(tables, video_id), key=lambda s: s["idx"])
     if rebuild:
-        return segments
+        return Work(video, segments)
     done = {
         c.segment_id
         for c in store.get_scene_cards(tables, video_id)
         if c.prompt_version == PROMPT_VERSION
     }
-    return [s for s in segments if s["segment_id"] not in done]
+    return Work(video, [s for s in segments if s["segment_id"] not in done])
 
 
 def make_cards(
     tables: store.StoreTables,
     vlm: LocalVLM,
     text_embedder: E5Embedder,
-    video_id: str,
-    segments: Sequence[dict[str, Any]],
+    work: Work,
     *,
     check_cancelled: Callable[[], None] = lambda: None,
 ) -> Iterator[CardResult]:
-    """Make and store a card for each of `segments`, yielding after each one.
+    """Make and store a card for each segment of `work`, yielding after each one.
 
     Every card is stored as soon as it is made, so stopping loses only the one in
     progress. A segment the model can't describe is reported and skipped; a server
     that is gone raises `VLMError`.
     """
-    video = store.get_video(tables, video_id)
-    if video is None:
-        raise ValueError(f"video {video_id!r} is not in the store")
+    video = work.video
+    video_id = str(video["video_id"])
     pictures = _PictureSource(tables, video)
     topics = store.get_topics(tables, [video_id]).get(video_id, [])
-    model = vlm.model
-    if model == DEFAULT_VLM_MODEL:
-        model = vlm_server.model_name() or model
-    for segment in segments:
+    model = vlm.served_model()
+    for segment in work.segments:
         check_cancelled()
         idx, start_s, end_s = int(segment["idx"]), segment["start_s"], segment["end_s"]
+        shown = pictures.between(idx, start_s, end_s)
+        if not shown:
+            yield CardResult(start_s, end_s, error="there are no pictures of this segment")
+            continue
         try:
-            answer = describe_segment(vlm, segment["text"], pictures.between(idx, start_s, end_s))
+            answer = describe_segment(vlm, segment["text"], shown)
         except VLMError as exc:
             vlm.check(check_cancelled)
             logger.warning("no card for segment %d of %s: %s", idx, video["relative_path"], exc)

@@ -156,11 +156,11 @@ leave more room.
 ## Suggested order
 
 1. **Shots and semantic segments:** done, except for a timeline in the UI.
-2. **Scenes:** group shots, describe each scene, and make the descriptions searchable.
+2. **Scenes:** done per segment, as scene cards made by `lance-video analyze`.
 3. **Whole video:** synopsis, themes and chapters are done; people across scenes are not.
 4. **Questions** over the scene layer, with cited clips.
 
-Before step 2, hand-label the scene boundaries of one short film and one talk.
+Before step 4, hand-label the scene boundaries of one short film and one talk.
 Without that, there is no way to tell whether a prompt or model change helped.
 
 ## Decisions needed

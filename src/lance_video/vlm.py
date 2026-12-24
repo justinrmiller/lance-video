@@ -56,6 +56,16 @@ class LocalVLM:
                 raise VLMError(str(exc)) from exc
         self._request("/health", None, timeout_s=10.0)
 
+    def served_model(self) -> str:
+        """The name of the model that answers, or the configured one if the server won't say."""
+        if self.model != DEFAULT_VLM_MODEL:
+            return self.model
+        try:
+            [served] = self._request("/v1/models", None, timeout_s=10.0)["data"]
+            return vlm_server.short_name(served["id"])
+        except VLMError, KeyError, TypeError, ValueError, AttributeError:
+            return self.model  # `mlx_vlm.server` lists every model it could load
+
     def ask[T: BaseModel](
         self,
         prompt: str,
