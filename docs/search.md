@@ -13,6 +13,8 @@ per-source `components` dict). `SearchHit.deep_link()` renders a
 1. **Vector**: e5 `encode_query` → cosine search over `text_embedding`.
 2. **FTS**: BM25 over the `text` column (needs the inverted index).
 
+Both also look at [scene cards](#scene-cards), where there are any.
+
 It's implemented as two searches + RRF rather than LanceDB's built-in
 `query_type="hybrid"` so behavior is consistent regardless of which indexes
 exist. If the FTS index is missing, it logs a warning and **falls back to
@@ -27,8 +29,31 @@ against every sampled frame: each segment's `visual_embedding` plus any rows in
 
 ### `multi` — weighted blend
 `search_multi` encodes the query with both e5 (→ `text_embedding`) and SigLIP
-text (→ `visual_embedding`), then RRF-fuses the two rankings with weights
+text (→ `visual_embedding`), including scene cards on the e5 side, then RRF-fuses the two rankings with weights
 `[1 - visual_weight, visual_weight]` (default `visual_weight = 0.4`).
+
+## Scene cards
+
+`lance-video analyze` describes what each segment shows, and `text` and `multi` search
+those descriptions along with the speech. Each segment is ranked by its better match,
+speech or card, and never by both added together:
+
+- **Vector** (`_meaning_search`): the smaller of the two distances counts.
+- **FTS** (`_word_search`): BM25 scores from two tables can't be compared, so the two
+  rankings are interleaved and a segment keeps its better place.
+
+When only some segments have cards, those still tend to rank higher, mostly because of
+the interleaving: common words like "man" or "room" match many cards. In a trial with
+cards on half of a film's segments, that half went from 42% to 67% of the top ten. Run
+`analyze` on every video for even results. Listing card words after all speech words was
+fairer by only a little, and found fewer scenes.
+
+A hit is always the segment, with the card's description in `SearchHit.description`.
+
+`card_filter` limits any mode, `visual` included, to segments whose card matches. It is
+SQL on `scene_cards`, normally built by `store.card_filter_sql` from a kind, setting,
+time of day, mood or place, and is resolved to segment IDs. Segments without a card never
+pass it.
 
 ## Reciprocal-rank fusion (RRF)
 
@@ -53,7 +78,8 @@ untouched in `components`.
 Every search accepts an optional `sql_filter` — a raw LanceDB `WHERE` expression
 (e.g. `start_s >= 60`, `idx >= 3`) applied to the segment search before
 fusion. It's passed straight through, so it's a power-user feature scoped to
-your own store.
+your own store. For scene cards, which lack those columns, it is resolved to segment IDs
+first.
 
 ## Video resolution
 
@@ -65,7 +91,8 @@ Rather than scan the whole table per query, `_fetch_video_index` fetches only th
 ## Indexing
 
 `ensure_indexes(tables, replace=False)` builds three indexes on `segments`, plus a
-vector index on `frames` when it has rows, and returns an `IndexStatus` (`ok` / `exists` / `skipped: …`):
+vector index on `frames` and a word and a vector index on `scene_cards` when they have
+rows, and returns an `IndexStatus` (`ok` / `exists` / `skipped: …`):
 
 - **FTS** (`text_idx`) on the `text` column — required for the `text` mode's BM25
   leg; works at any row count.
@@ -86,7 +113,7 @@ Vector indexes are optional: brute-force search works on unindexed columns, so a
 small store still searches correctly (just without ANN acceleration).
 
 `reindex` (CLI) / **Rebuild indexes** (UI) call `ensure_indexes(replace=True)` to
-drop and rebuild all three.
+drop and rebuild them all. `analyze` indexes the cards it makes.
 
 ## `db_info`
 

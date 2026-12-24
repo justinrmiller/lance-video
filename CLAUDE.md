@@ -17,7 +17,7 @@ Deep-dive docs live in [`docs/`](docs/README.md): `architecture.md`,
 
 ```bash
 uv sync --all-groups                 # install runtime + dev deps
-uv run pytest                        # tests (462 passed, 6 skipped)
+uv run pytest                        # tests (468 passed, 6 skipped)
 uv run ruff check src tests          # lint
 uv run ruff format --check src tests scripts
 uv run ty check                      # static types (Astral's `ty`, not mypy)
@@ -90,6 +90,8 @@ EmbedText → EmbedVision → Write. Each mutates a `PipelineContext`; the first
 - **Scene cards** (`scene_cards.py`, `lance-video analyze`): don't show the model the
   segment's title or summary, whose mistakes it repeats, and list every allowed value in the
   prompt; the schema alone forces it into wrong ones. Raise `PROMPT_VERSION` when either changes.
+  Search ranks a segment by the better of its speech and its card, never the sum
+  (`_meaning_search` / `_word_search`). Partly analyzed stores still favor segments with cards.
 - **Shot scores**: ffmpeg's `scene` compares only brightness on YUV input, so
   `shots.py` converts to RGB first. It samples 5 fps because slide fades are
   invisible at full rate.

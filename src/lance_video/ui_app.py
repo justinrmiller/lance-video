@@ -564,7 +564,8 @@ def guide_markdown() -> str:
         "- **Query**: Type a spoken phrase (for `text` or `multi`) or describe a visual scene "
         "(for `visual` or `multi`).\n"
         "- **Mode**:\n"
-        "  - `text` — searches transcripts using both meaning (e5 embeddings) and exact words "
+        "  - `text` — searches transcripts, and scene cards if `lance-video analyze` has made "
+        "them, using both meaning (e5 embeddings) and exact words "
         "(BM25 full-text search), combined with reciprocal-rank fusion (RRF). Falls back to "
         "embeddings alone if no FTS index exists yet.\n"
         "  - `visual` — ranks clips by their best-matching sampled frame using SigLIP 2 "
@@ -642,7 +643,9 @@ def rebuild_indexes_action(tables: store.StoreTables) -> str:
         f"  - fts_text:           {status.fts_text}\n"
         f"  - vec_text_embedding: {status.vec_text}\n"
         f"  - vec_visual_embed:   {status.vec_visual}\n"
-        f"  - vec_frames:         {status.vec_frames}"
+        f"  - vec_frames:         {status.vec_frames}\n"
+        f"  - fts_cards:          {status.fts_cards}\n"
+        f"  - vec_cards:          {status.vec_cards}"
     )
 
 

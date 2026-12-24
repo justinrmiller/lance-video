@@ -210,3 +210,18 @@ def test_analyze_command_resumes_and_rebuilds(
     assert len(fake.prompts) == 11
     assert "cards:    5" in runner.invoke(cli_mod.app, ["info", "--db-path", str(db_path)]).output
     assert runner.invoke(cli_mod.app, ["analyze", "nope", *args[1:]]).exit_code == 2
+
+
+def test_search_command_filters_on_cards(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    args = ["search", "red", "--db-path", str(db_path)]
+    none_yet = runner.invoke(cli_mod.app, [*args, "--mood", "calm"])
+    assert none_yet.exit_code == 0 and "run lance-video analyze first" in none_yet.output
+
+    fake = _CardVLM()
+    monkeypatch.setattr(cli_mod, "LocalVLM", lambda *_: fake)
+    assert runner.invoke(cli_mod.app, ["analyze", "--db-path", str(db_path)]).exit_code == 0
+    calm = runner.invoke(cli_mod.app, [*args, "--mood", "calm"])
+    assert calm.output.count("seen: Bars fill the screen.") == 5
+    assert "no results" in runner.invoke(cli_mod.app, [*args, "--mood", "sad"]).output
+    wrong = runner.invoke(cli_mod.app, [*args, "--mood", "scary"])
+    assert wrong.exit_code == 2 and "neutral | tense | frightening" in wrong.output

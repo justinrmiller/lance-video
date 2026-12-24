@@ -51,6 +51,7 @@ uv run lance-video search "artificial intelligence" --mode text  --limit 5
 uv run lance-video search "a person at a desk"       --mode visual
 uv run lance-video search --image ./query.jpg        --mode visual
 uv run lance-video search "computer chronicles"      --mode multi --visual-weight 0.4
+uv run lance-video search "a woman alone" --mood frightening --place cellar
 ```
 
 | Flag | Default | Notes |
@@ -61,13 +62,20 @@ uv run lance-video search "computer chronicles"      --mode multi --visual-weigh
 | `--limit` | `10` | Max hits. |
 | `--visual-weight` | `0.4` | `multi` only; weight on the SigLIP leg, in `[0, 1]`. |
 | `--filter` | — | Raw SQL `WHERE` applied before fusion. |
+| `--kind` | — | Only segments whose scene card has this kind: `dialogue`, `action`, `talk`, `slide or screen`, `demo`, `question and answer`, `montage`, `credits` or `other`. |
+| `--mood` | — | `neutral`, `tense`, `frightening`, `sad`, `joyful`, `funny`, `romantic`, `mysterious`, `angry`, `calm` or `triumphant`. |
+| `--setting` | — | `indoors`, `outdoors`, `both` or `unclear`. |
+| `--time-of-day` | — | `day`, `night`, `dawn or dusk` or `unclear`. |
+| `--place` | — | Part of the card's place, such as `cellar`. |
 | `--db-path` | `./lance-video.db` | Local path (must exist) or remote URI such as `s3://…`. |
 | `--device` | `auto` | Device for query encoding. |
 | `--text-embed-model` / `--vision-embed-model` | store's, then default | Override the encoder used for the query. |
 
 Model defaults come from what the DB was built with (the `_metadata` row), then
 the built-in defaults. Output is a ranked list with score, path, time range, a
-text snippet, and a `file://…#t=` deep link.
+text snippet, what is seen if there is a scene card, and a `file://…#t=` deep link.
+The five card filters work in every mode and leave out segments without a card (see
+`analyze`).
 
 ### `info`
 
@@ -99,7 +107,8 @@ model: a description, the kind of scene, place, indoors or outdoors, time of day
 people, actions, objects, topics and on-screen text. It takes roughly 10 to 15 seconds
 per segment on an M-series Mac. Each card is saved as it is made, so you can stop with Ctrl-C and run
 it again to continue. A segment that fails is reported and retried on the next run.
-Search does not use the cards yet.
+`text` and `multi` searches then look at the cards too. Analyze every video, since segments with a card tend
+to rank above those without.
 
 ```bash
 uv run lance-video analyze              # every video

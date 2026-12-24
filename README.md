@@ -43,7 +43,7 @@ flowchart TD
 
 - **Ingest pipeline**: Walks a folder or single file using case-insensitive globs (`.mp4`, `.mkv`, `.mov`, `.webm`). Probes stream metadata (skipping embedded `attached_pic` cover-art streams), decodes audio via `ffmpeg` aligned to video `t=0` and transcribes with `faster-whisper` (silent videos index cleanly with empty transcripts), splits where a local model finds the subject or scene changing (or into configurable overlapping windows with short-tail merging and optional sentence-boundary snapping), extracts frame-accurate browser-playable H.264 `yuv420p` / AAC clips and JPEG keyframes, and computes L2-normalized **e5-instruct** (1024-d) and batched **SigLIP 2** (1152-d) embeddings.
 - **Storage**: LanceDB store with seven tables (`videos`, `segments`, `frames`, `timelines`, `mind_maps`, `scene_cards`, `_metadata`), out-of-line Blob V2/V1 media columns (`clip_bytes`, `keyframe_jpeg`), idempotent re-runs (`float32`-tolerant config check, segments-before-video writes so segment failures do not leave orphan skip records, and an embedding-model mismatch guard). All commands accept either a local directory or a remote URI (`s3://`, `gs://`, etc.).
-- **Search**: Three modes over the same store — `text` (hybrid e5 vector + BM25 FTS via RRF), `visual` (SigLIP 2 text-to-frame or image-to-frame), and `multi` (weighted RRF blend of both) — plus LanceDB SQL `WHERE` pre-filters and percent-encoded `file://…#t=start,end` deep links.
+- **Search**: Three modes over the same store — `text` (hybrid e5 vector + BM25 FTS via RRF), `visual` (SigLIP 2 text-to-frame or image-to-frame), and `multi` (weighted RRF blend of both). `text` and `multi` also match the scene cards made by `analyze`, which can filter any mode by kind, mood, place, setting or time of day — plus LanceDB SQL `WHERE` pre-filters and percent-encoded `file://…#t=start,end` deep links.
 - **Interfaces & tooling**: Typer CLI (`ingest`, `search`, `mindmap`, `analyze`, `info`, `reindex`, `ui`), Gradio 6 web UI with a calm neutral dark/light theme and five tabs (**Ingest**, **Search**, **Mind map**, **Database**, **Guide**), `Makefile` task shortcuts, GitHub Actions CI (`ruff` + `ty` + `pytest` with a `>= 90%` branch-coverage gate), and a static landing site deployed via GitHub Pages.
 
 ## Documentation
@@ -94,7 +94,7 @@ The first ingest downloads Whisper, e5-instruct and SigLIP 2 to `~/.cache/huggin
 git clone https://github.com/justinrmiller/lance-video.git
 cd lance-video
 uv sync
-uv run pytest -v     # 462 passed, 6 skipped
+uv run pytest -v     # 468 passed, 6 skipped
 ```
 
 ### Ingest
@@ -123,7 +123,8 @@ uv run lance-video search --image ./query.jpg --mode visual
 uv run lance-video ingest ./videos --frames-per-segment 4
 uv run lance-video search "computer chronicles"     --mode multi  --visual-weight 0.4
 uv run lance-video mindmap      # outline of each video: summary, themes, parts
-uv run lance-video analyze      # describe what each segment shows (slow; stop and resume any time)
+uv run lance-video analyze      # describe what each segment shows, for search (slow; stop and resume any time)
+uv run lance-video search "a woman alone" --mood frightening   # filters use those descriptions
 uv run lance-video info
 uv run lance-video reindex
 ```
@@ -204,7 +205,7 @@ lance-video/
 │   ├── store.py                   # LanceDB connect / URI helpers / upsert / blob reads
 │   ├── transcribe.py              # ffmpeg audio decode + faster-whisper + map_text_to_window
 │   └── ui_app.py                  # Gradio 6 Blocks app, neutral theme, Guide tab, pure helpers
-└── tests/                         # 462 tests (+ 6 opt-in integration tests)
+└── tests/                         # 468 tests (+ 6 opt-in integration tests)
     ├── _fakes.py                  # shared fake Whisper / e5 / SigLIP 2
     ├── conftest.py                # session-scoped fixture_video
     └── fixtures/make_fixture.py   # deterministic 10s color-bar + sine-wave video
@@ -224,7 +225,7 @@ The Gradio import is at module top because Gradio's introspection calls `typing.
 ## Testing
 
 ```bash
-uv run pytest -v                                                              # 462 passed, 6 skipped
+uv run pytest -v                                                              # 468 passed, 6 skipped
 uv run ruff check src tests scripts lance-video-landing-site/make_assets.py   # lint
 uv run ruff format --check src tests scripts lance-video-landing-site/make_assets.py  # formatting gate
 uv run ty check                                                               # static type check (Astral's `ty`)

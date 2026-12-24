@@ -464,6 +464,22 @@ def get_scene_cards(tables: StoreTables, video_id: str) -> list[SceneCard]:
     return sorted((SceneCard(**r) for r in rows), key=lambda c: c.idx)
 
 
+def get_card_descriptions(tables: StoreTables, segment_ids: Iterable[str]) -> dict[str, str]:
+    """What is seen in each of these segments, for those with a scene card."""
+    ids = set(segment_ids)
+    if not ids or tables.scene_cards.count_rows() == 0:
+        return {}
+    rows = (
+        tables.scene_cards.search()
+        .where(in_filter("segment_id", ids))
+        .select(["segment_id", "description"])
+        .limit(len(ids))
+        .to_arrow()
+        .to_pylist()
+    )
+    return {r["segment_id"]: r["description"] for r in rows}
+
+
 def get_topics(tables: StoreTables, video_ids: Iterable[str]) -> dict[str, list[Topic]]:
     """Map each video that has topics to them, without reading its word timings."""
     ids = ", ".join(f"'{_escape_sql_str(v)}'" for v in sorted(set(video_ids)))
@@ -515,6 +531,37 @@ def get_segments_for_video(tables: StoreTables, video_id: str) -> list[dict[str,
         tables.segments.search().where(where).limit(n).to_arrow().to_pylist()
     )
     return rows
+
+
+def in_filter(column: str, values: Iterable[str]) -> str:
+    """A SQL filter matching any of `values`, and nothing at all if there are none."""
+    quoted = ", ".join(f"'{_escape_sql_str(v)}'" for v in sorted(set(values)))
+    return f"{column} IN ({quoted or 'NULL'})"
+
+
+def find_segment_ids(table: lancedb.table.Table, where: str) -> set[str]:
+    """The IDs of the segments that `where` matches in `table`."""
+    rows = table.search().where(where).select(["segment_id"]).limit(None).to_arrow()
+    return set(rows["segment_id"].to_pylist())
+
+
+def card_filter_sql(
+    *,
+    kind: str | None = None,
+    setting: str | None = None,
+    time_of_day: str | None = None,
+    mood: str | None = None,
+    place: str | None = None,
+) -> str | None:
+    """A SQL filter on `scene_cards`, or None if nothing is asked for.
+
+    `place` matches any part of the card's place, since that is free text.
+    """
+    exact = {"kind": kind, "setting": setting, "time_of_day": time_of_day, "mood": mood}
+    parts = [f"{name} = '{_escape_sql_str(v)}'" for name, v in exact.items() if v]
+    if place:
+        parts.append(f"contains(lower(place), '{_escape_sql_str(place.lower())}')")
+    return " AND ".join(parts) or None
 
 
 def get_videos_by_ids(tables: StoreTables, video_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
